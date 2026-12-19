@@ -1,10 +1,13 @@
 import time
 import threading
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
 CONTRACT_SIZE = 0.001  # Delta BTC: 1 contract = 0.001 BTC
+IST = timezone(timedelta(hours=5, minutes=30))
+STARTING_BALANCE = 20000.0
+
 
 class DeltaCoveredCallBot:
     def __init__(self, firebase_url: str = ""):
@@ -17,6 +20,7 @@ class DeltaCoveredCallBot:
             "bot_running": False,
             "last_update": "Never",
             "db_synced": False,
+            "starting_balance": STARTING_BALANCE,
             "settings": {
                 "fut_qty": 5,
                 "opt_qty": 5,
@@ -43,7 +47,7 @@ class DeltaCoveredCallBot:
         self.load_from_firebase()
 
     def _now_str(self):
-        return datetime.now().strftime("%d %b %H:%M:%S")
+        return datetime.now(IST).strftime("%d %b %I:%M:%S %p IST")
 
     def save_to_firebase(self):
         if not self.firebase_url:
@@ -65,7 +69,11 @@ class DeltaCoveredCallBot:
             if res.status_code == 200 and res.json():
                 saved = res.json()
                 with self.lock:
-                    for k in ["settings", "future_pos", "active_option", "realized_opt_pnl", "total_fees", "history", "bot_running"]:
+                    for k in [
+                        "starting_balance", "settings", "future_pos",
+                        "active_option", "realized_opt_pnl", "total_fees",
+                        "history", "bot_running"
+                    ]:
                         if k in saved:
                             self.state[k] = saved[k]
                 self.state["db_synced"] = True
@@ -73,7 +81,6 @@ class DeltaCoveredCallBot:
             self.state["db_synced"] = False
 
     def _estimate_option_fee(self, spot_price: float, premium: float, qty: int) -> float:
-        # Delta Exchange approximate option fee: min(0.03% of notional, 3.5% of premium) + 18% GST
         notional = spot_price * qty * CONTRACT_SIZE
         prem_val = premium * qty * CONTRACT_SIZE
         base_fee = min(notional * 0.0003, prem_val * 0.035)
@@ -98,7 +105,7 @@ class DeltaCoveredCallBot:
                 try:
                     parts = sym.split("-")
                     strike = float(parts[2])
-                    exp_str = parts[3]  # DDMMYY
+                    exp_str = parts[3]
                     exp_dt = datetime.strptime(exp_str, "%d%m%y").replace(tzinfo=timezone.utc)
                     now_utc = datetime.now(timezone.utc)
                     dte = (exp_dt - now_utc).total_seconds() / 86400.0
@@ -120,7 +127,6 @@ class DeltaCoveredCallBot:
         if not calls or btc_price <= 0:
             return None
         target_strike = custom_strike if custom_strike > 0 else btc_price * (1 + dist_pct / 100.0)
-        # Filter calls closest to target_dte first
         best_call = min(
             calls,
             key=lambda c: (abs(c["dte"] - target_dte) * 2000) + abs(c["strike"] - target_strike)
@@ -138,7 +144,7 @@ class DeltaCoveredCallBot:
             "pnl": round(pnl, 4) if pnl is not None else "-",
         }
         self.state["history"].insert(0, entry)
-        self.state["history"] = self.state["history"][:50]  # Keep last 50 logs
+        self.state["history"] = self.state["history"][:50]
 
     def _open_new_option(self, chosen, opt_qty, spot_price, reason="Auto Entry"):
         fee = self._estimate_option_fee(spot_price, chosen["mark_price"], opt_qty)
@@ -176,7 +182,6 @@ class DeltaCoveredCallBot:
                 if not self.state["bot_running"]:
                     return
 
-                # 1. Open Future Position if not active
                 if self.state["future_pos"] is None:
                     entry_p = s["custom_fut_entry"] if s["custom_fut_entry"] > 0 else btc_price
                     self.state["future_pos"] = {
@@ -187,7 +192,6 @@ class DeltaCoveredCallBot:
                     self._log_history("Opened Future (1x)", "-", entry_p, None, "Initial Entry", None)
                     self.save_to_firebase()
 
-                # 2. Open Option Position if not active
                 if self.state["active_option"] is None:
                     chosen = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"], s["custom_opt_strike"])
                     if chosen:
@@ -195,7 +199,6 @@ class DeltaCoveredCallBot:
                         self.save_to_firebase()
                     return
 
-                # 3. Update Active Option Live Price
                 opt = self.state["active_option"]
                 live_opt = next((c for c in calls if c["symbol"] == opt["symbol"]), None)
                 if live_opt:
@@ -209,7 +212,6 @@ class DeltaCoveredCallBot:
                 profit_pct = ((ent_p - cur_p) / ent_p) * 100.0
                 target_pct = float(s["profit_target_pct"])
 
-                # Condition A: Profit Booking (Theta Decay)
                 if profit_pct >= target_pct:
                     gross_pnl = (ent_p - cur_p) * opt["qty"] * CONTRACT_SIZE
                     exit_fee = self._estimate_option_fee(btc_price, cur_p, opt["qty"])
@@ -218,13 +220,11 @@ class DeltaCoveredCallBot:
                     self._log_history("Closed Call", opt["strike"], ent_p, cur_p, f"{target_pct:.0f}% Profit Booked", gross_pnl)
                     self.state["active_option"] = None
 
-                    # Auto Re-entry
                     new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
                     if new_call:
                         self._open_new_option(new_call, int(s["opt_qty"]), btc_price, f"Auto Re-entry ({s['strike_distance_pct']}%)")
                     self.save_to_firebase()
 
-                # Condition B: Upside Defense (Spot hits Strike)
                 elif btc_price >= opt["strike"]:
                     gross_pnl = (ent_p - cur_p) * opt["qty"] * CONTRACT_SIZE
                     exit_fee = self._estimate_option_fee(btc_price, cur_p, opt["qty"])
@@ -233,7 +233,6 @@ class DeltaCoveredCallBot:
                     self._log_history("Closed Call", opt["strike"], ent_p, cur_p, "Spot Hit Strike", gross_pnl)
                     self.state["active_option"] = None
 
-                    # Auto Re-entry higher
                     new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
                     if new_call:
                         self._open_new_option(new_call, int(s["opt_qty"]), btc_price, "Auto Roll Up")
@@ -258,6 +257,7 @@ class DeltaCoveredCallBot:
             btc = self.state["market"]["btc_price"]
             fut = self.state["future_pos"]
             opt = self.state["active_option"]
+            start_bal = float(self.state.get("starting_balance", STARTING_BALANCE))
 
             fut_pnl = 0.0
             if fut and btc > 0:
@@ -271,6 +271,7 @@ class DeltaCoveredCallBot:
                     opt_profit_pct = ((opt["entry_price"] - opt["current_price"]) / opt["entry_price"]) * 100.0
 
             net_pnl = fut_pnl + self.state["realized_opt_pnl"] + opt_unr_pnl - self.state["total_fees"]
+            current_balance = start_bal + net_pnl
 
             breakeven = 0.0
             if fut and fut["qty"] > 0:
@@ -284,6 +285,7 @@ class DeltaCoveredCallBot:
                     "opt_unr_pnl": round(opt_unr_pnl, 4),
                     "opt_profit_pct": round(opt_profit_pct, 2),
                     "net_pnl": round(net_pnl, 4),
+                    "current_balance": round(current_balance, 2),
                     "breakeven": round(breakeven, 2),
                 },
             }
@@ -303,6 +305,7 @@ class DeltaCoveredCallBot:
     def reset_demo(self):
         with self.lock:
             self.state["bot_running"] = False
+            self.state["starting_balance"] = STARTING_BALANCE
             self.state["future_pos"] = None
             self.state["active_option"] = None
             self.state["realized_opt_pnl"] = 0.0
