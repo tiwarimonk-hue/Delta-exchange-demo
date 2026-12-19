@@ -15,20 +15,21 @@
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
     .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
     .running { background: rgba(46,160,67,0.2); color: #3fb950; border: 1px solid var(--green); }
     .stopped { background: rgba(248,81,73,0.2); color: #ff7b72; border: 1px solid var(--red); }
     .db-badge { font-size: 11px; color: var(--muted); border: 1px solid var(--border); padding: 3px 8px; border-radius: 6px; }
-    button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; font-size: 13px; color: #fff; }
+    button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 12px; font-weight: 600; font-size: 12px; color: #fff; }
     .btn-green { background: var(--green); }
     .btn-red { background: var(--red); }
     .btn-blue { background: #1f6feb; }
+    .btn-orange { background: #d29922; color: #0d1117; }
     .btn-gray { background: #30363d; }
     h2 { font-size: 14px; color: var(--blue); margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px; }
     .label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
     .val { font-size: 18px; font-weight: 700; }
-    .pos { color: #3fb950; } .neg { color: #ff7b72; }
+    .pos { color: #3fb950; } .neg { color: #ff7b72; } .warn { color: #e3b341; }
     input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 14px; }
     .progress-wrap { width: 100%; height: 10px; background: #21262d; border-radius: 999px; overflow: hidden; margin-top: 6px; }
     .progress-bar { height: 100%; background: var(--green); width: 0%; transition: width 0.3s; }
@@ -47,9 +48,10 @@
       <span id="dbBadge" class="db-badge">DB: Local</span>
       <span id="lastUpdate" class="label" style="margin-left:8px;">Updated: --</span>
     </div>
-    <div style="display:flex; gap:8px;">
+    <div style="display:flex; flex-wrap:wrap; gap:6px;">
       <button class="btn-green" onclick="apiCall('/api/start')">Start Auto-Bot</button>
       <button class="btn-red" onclick="apiCall('/api/stop')">Pause</button>
+      <button class="btn-orange" onclick="closeAll()">Close All Positions</button>
       <button class="btn-gray" onclick="resetDemo()">Reset Demo</button>
     </div>
   </div>
@@ -59,7 +61,7 @@
     <h2>Default Live Box (Auto-Fill Preview)</h2>
     <div class="grid-3">
       <div><div class="label">Live BTC Price</div><div class="val" id="mBtc">$0.00</div></div>
-      <div><div class="label">Suggested Strike (~1.5% Door)</div><div class="val" id="mStrike">$0</div></div>
+      <div><div class="label" id="mStrikeLabel">Suggested Strike (~1.5% Door)</div><div class="val" id="mStrike">$0</div></div>
       <div><div class="label">Suggested Option Premium</div><div class="val" id="mPrem">$0.00</div></div>
       <div><div class="label">Expiry / Symbol</div><div class="val" style="font-size:13px;" id="mSym">--</div></div>
       <div><div class="label">Default Qty (0.001 BTC each)</div><div class="val" id="mQty">Fut: 5 | Opt: 5</div></div>
@@ -67,27 +69,35 @@
     </div>
   </div>
 
-  <!-- Active Positions & Combined PnL -->
+  <!-- Active Positions & Margin -->
   <div class="grid-2">
     <div class="card">
-      <h2>Active Long Future (1x)</h2>
+      <div class="row" style="margin-bottom:8px;">
+        <h2 style="margin-bottom:0;">Active Long Future (1x)</h2>
+        <button class="btn-red" onclick="closeFuture()">Close Future Only</button>
+      </div>
       <div class="grid-2">
         <div><div class="label">Entry Price</div><div class="val" id="fEntry">--</div></div>
         <div><div class="label">Quantity</div><div class="val" id="fQty">--</div></div>
+        <div><div class="label">Position Value Locked</div><div class="val warn" id="fVal">$0.00</div></div>
         <div><div class="label">Unrealized PnL ($)</div><div class="val" id="fPnl">$0.00</div></div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Active Short Call Option</h2>
+      <div class="row" style="margin-bottom:8px;">
+        <h2 style="margin-bottom:0;">Active Short Call Option</h2>
+        <button class="btn-orange" onclick="rollCall()">Manual Close &amp; Roll Call</button>
+      </div>
       <div class="grid-2">
         <div><div class="label">Strike / Expiry</div><div class="val" style="font-size:15px;" id="oStrike">--</div></div>
         <div><div class="label">Entry → Current Prem</div><div class="val" style="font-size:15px;" id="oPrem">--</div></div>
+        <div><div class="label">Est. Margin Locked</div><div class="val warn" id="oMargin">$0.00</div></div>
         <div><div class="label">Unrealized PnL ($)</div><div class="val" id="oPnl">$0.00</div></div>
-        <div>
-          <div class="label">Profit Decay: <span id="oPct">0%</span> / Target</div>
-          <div class="progress-wrap"><div class="progress-bar" id="oBar"></div></div>
-        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <div class="label">Profit Decay: <span id="oPct">0%</span> / Target</div>
+        <div class="progress-wrap"><div class="progress-bar" id="oBar"></div></div>
       </div>
     </div>
   </div>
@@ -98,7 +108,10 @@
     <div class="grid-3">
       <div><div class="label">Starting Balance</div><div class="val" id="sStart">$20,000.00</div></div>
       <div><div class="label">Current Wallet Balance</div><div class="val" id="sBal">$20,000.00</div></div>
+      <div><div class="label">Total Margin Locked</div><div class="val warn" id="sLocked">$0.00</div></div>
+      <div><div class="label">Available Balance</div><div class="val" id="sAvail">$20,000.00</div></div>
       <div><div class="label">Net Account PnL</div><div class="val" id="sNet">$0.00</div></div>
+      <div><div class="label">Future Realized PnL</div><div class="val" id="sFutReal">$0.00</div></div>
       <div><div class="label">Option Realized PnL</div><div class="val" id="sReal">$0.00</div></div>
       <div><div class="label">Est. Fees & GST</div><div class="val neg" id="sFees">$0.00</div></div>
     </div>
@@ -123,7 +136,7 @@
 
   <!-- Trade History -->
   <div class="card">
-    <h2>Trade History Log (Auto-Roll)</h2>
+    <h2>Trade History Log (Auto-Roll &amp; Manual)</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -144,6 +157,24 @@
       fetchStatus();
     }
 
+    function rollCall() {
+      if (confirm("Close current Call Option and immediately open a new Call at current Strike settings? (Future stays open)")) {
+        apiCall("/api/roll_call");
+      }
+    }
+
+    function closeFuture() {
+      if (confirm("Close only the Long Future position? (Call Option stays open)")) {
+        apiCall("/api/close_future");
+      }
+    }
+
+    function closeAll() {
+      if (confirm("Close ALL open positions and pause the bot? (History & Wallet Balance will stay saved)")) {
+        apiCall("/api/close_all");
+      }
+    }
+
     function resetDemo() {
       if (confirm("Are you sure you want to reset all demo positions, history, and wallet back to $20,000?")) {
         apiCall("/api/reset");
@@ -160,12 +191,16 @@
         custom_fut_entry: Number(document.getElementById("inCustFut").value),
         custom_opt_strike: Number(document.getElementById("inCustStrike").value),
       });
-      alert("Settings saved!");
+      alert("Settings saved & Suggested Strike updated!");
     }
 
     function fmtPnl(el, val) {
-      el.textContent = (val >= 0 ? "+" : "") + "$" + val.toFixed(4);
+      el.textContent = (val >= 0 ? "+" : "") + "$" + Number(val || 0).toFixed(4);
       el.className = "val " + (val >= 0 ? "pos" : "neg");
+    }
+
+    function fmtUsd(val) {
+      return "$" + Number(val || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
     async function fetchStatus() {
@@ -181,6 +216,10 @@
 
         // Market Preview
         document.getElementById("mBtc").textContent = "$" + d.market.btc_price.toLocaleString();
+        const labelTxt = d.settings.custom_opt_strike > 0
+          ? `Suggested Strike (Custom $${d.settings.custom_opt_strike})`
+          : `Suggested Strike (~${d.settings.strike_distance_pct}% Door)`;
+        document.getElementById("mStrikeLabel").textContent = labelTxt;
         document.getElementById("mStrike").textContent = "$" + d.market.suggested_strike.toLocaleString();
         document.getElementById("mPrem").textContent = "$" + d.market.suggested_premium.toFixed(2);
         document.getElementById("mSym").textContent = d.market.suggested_symbol || "--";
@@ -207,6 +246,7 @@
           document.getElementById("fEntry").textContent = "--";
           document.getElementById("fQty").textContent = "--";
         }
+        document.getElementById("fVal").textContent = fmtUsd(d.computed.fut_value);
         fmtPnl(document.getElementById("fPnl"), d.computed.fut_pnl);
 
         // Option
@@ -217,6 +257,7 @@
           document.getElementById("oStrike").textContent = "--";
           document.getElementById("oPrem").textContent = "--";
         }
+        document.getElementById("oMargin").textContent = fmtUsd(d.computed.opt_margin_locked);
         fmtPnl(document.getElementById("oPnl"), d.computed.opt_unr_pnl);
 
         const pct = d.computed.opt_profit_pct;
@@ -227,13 +268,17 @@
 
         // Summary & Demo Wallet
         const startBal = d.starting_balance || 20000;
-        document.getElementById("sStart").textContent = "$" + startBal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        document.getElementById("sStart").textContent = fmtUsd(startBal);
         const balEl = document.getElementById("sBal");
         const curBal = d.computed.current_balance !== undefined ? d.computed.current_balance : startBal;
-        balEl.textContent = "$" + curBal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        balEl.textContent = fmtUsd(curBal);
         balEl.className = "val " + (curBal >= startBal ? "pos" : "neg");
-        fmtPnl(document.getElementById("sReal"), d.realized_opt_pnl);
-        document.getElementById("sFees").textContent = "-$" + d.total_fees.toFixed(4);
+
+        document.getElementById("sLocked").textContent = fmtUsd(d.computed.total_locked);
+        document.getElementById("sAvail").textContent = fmtUsd(d.computed.available_balance);
+        fmtPnl(document.getElementById("sFutReal"), d.realized_fut_pnl || 0);
+        fmtPnl(document.getElementById("sReal"), d.realized_opt_pnl || 0);
+        document.getElementById("sFees").textContent = "-$" + (d.total_fees || 0).toFixed(4);
         fmtPnl(document.getElementById("sNet"), d.computed.net_pnl);
 
         // History
