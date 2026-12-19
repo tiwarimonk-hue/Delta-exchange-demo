@@ -6,8 +6,7 @@ from bot_engine import DeltaCoveredCallBot
 
 app = FastAPI(title="Delta Covered Call Demo Bot")
 
-# Render -> Environment Variables me FIREBASE_URL set kar sakte hain
-FIREBASE_URL = os.getenv("FIREBASE_URL", "")
+FIREBASE_URL = os.getenv("FIREBASE_URL", "") or os.getenv("FIREBASE_DB_URL", "")
 bot = DeltaCoveredCallBot(firebase_url=FIREBASE_URL)
 
 @app.on_event("startup")
@@ -40,6 +39,21 @@ def start_bot():
 def stop_bot():
     bot.set_running(False)
     return {"ok": True, "bot_running": False}
+
+@app.post("/api/roll_call")
+def roll_call():
+    ok = bot.manual_roll_call()
+    return {"ok": ok}
+
+@app.post("/api/close_future")
+def close_future():
+    ok = bot.manual_close_future()
+    return {"ok": ok}
+
+@app.post("/api/close_all")
+def close_all():
+    ok = bot.manual_close_all()
+    return {"ok": ok}
 
 @app.post("/api/settings")
 def save_settings(payload: SettingsPayload):
