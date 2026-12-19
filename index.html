@@ -45,7 +45,7 @@
     <div>
       <span id="statusBadge" class="badge stopped">STOPPED</span>
       <span id="dbBadge" class="db-badge">DB: Local</span>
-      <span id="lastUpdate" class="label" style="margin-left:8px;">Last update: --</span>
+      <span id="lastUpdate" class="label" style="margin-left:8px;">Updated: --</span>
     </div>
     <div style="display:flex; gap:8px;">
       <button class="btn-green" onclick="apiCall('/api/start')">Start Auto-Bot</button>
@@ -94,11 +94,13 @@
 
   <!-- Total Summary -->
   <div class="card">
-    <h2>Total Combined Summary</h2>
+    <h2>Total Combined Summary (Demo Wallet)</h2>
     <div class="grid-3">
+      <div><div class="label">Starting Balance</div><div class="val" id="sStart">$20,000.00</div></div>
+      <div><div class="label">Current Wallet Balance</div><div class="val" id="sBal">$20,000.00</div></div>
+      <div><div class="label">Net Account PnL</div><div class="val" id="sNet">$0.00</div></div>
       <div><div class="label">Option Realized PnL</div><div class="val" id="sReal">$0.00</div></div>
       <div><div class="label">Est. Fees & GST</div><div class="val neg" id="sFees">$0.00</div></div>
-      <div><div class="label">Net Account PnL</div><div class="val" id="sNet">$0.00</div></div>
     </div>
   </div>
 
@@ -125,7 +127,7 @@
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Time</th><th>Action</th><th>Strike</th><th>Entry</th><th>Exit</th><th>Reason</th><th>PnL ($)</th></tr>
+          <tr><th>Time (IST)</th><th>Action</th><th>Strike</th><th>Entry</th><th>Exit</th><th>Reason</th><th>PnL ($)</th></tr>
         </thead>
         <tbody id="histBody"></tbody>
       </table>
@@ -143,7 +145,7 @@
     }
 
     function resetDemo() {
-      if (confirm("Are you sure you want to reset all demo positions and history?")) {
+      if (confirm("Are you sure you want to reset all demo positions, history, and wallet back to $20,000?")) {
         apiCall("/api/reset");
       }
     }
@@ -223,7 +225,13 @@
         const barW = Math.max(0, Math.min(100, (pct / tgt) * 100));
         document.getElementById("oBar").style.width = barW + "%";
 
-        // Summary
+        // Summary & Demo Wallet
+        const startBal = d.starting_balance || 20000;
+        document.getElementById("sStart").textContent = "$" + startBal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        const balEl = document.getElementById("sBal");
+        const curBal = d.computed.current_balance !== undefined ? d.computed.current_balance : startBal;
+        balEl.textContent = "$" + curBal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        balEl.className = "val " + (curBal >= startBal ? "pos" : "neg");
         fmtPnl(document.getElementById("sReal"), d.realized_opt_pnl);
         document.getElementById("sFees").textContent = "-$" + d.total_fees.toFixed(4);
         fmtPnl(document.getElementById("sNet"), d.computed.net_pnl);
