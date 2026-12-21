@@ -1,110 +1,48 @@
-import asyncio
-import json
-import threading
 import time
-from datetime import datetime, timezone, timedelta
+import threading
 import requests
+from datetime import datetime, timezone, timedelta
 
-BYBIT_TICKERS_URL = "https://api.bybit.com/v5/market/tickers?category=linear"
-BYBIT_KLINE_URL = "https://api.bybit.com/v5/market/kline"
+DELTA_TICKERS_URL = "https://api.india.delta.exchange/v2/tickers"
+CONTRACT_SIZE = 0.001  # Delta BTC: 1 contract = 0.001 BTC
 IST = timezone(timedelta(hours=5, minutes=30))
 STARTING_BALANCE = 20000.0
-TAKER_FEE_RATE = 0.00055  # ~0.055% per leg (Bybit USDT Perpetual)
-MAX_COINS = 5
-
-COIN_COLORS = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ff7b72"]
 
 
-def _ema(values, period):
-    if not values or len(values) < period:
-        return values[-1] if values else 0.0
-    k = 2.0 / (period + 1)
-    ema_val = sum(values[:period]) / period
-    for v in values[period:]:
-        ema_val = v * k + ema_val * (1 - k)
-    return ema_val
-
-
-def _rsi(closes, period=14):
-    if len(closes) < period + 1:
-        return 50.0
-    gains, losses = [], []
-    for i in range(1, len(closes)):
-        diff = closes[i] - closes[i - 1]
-        gains.append(max(diff, 0.0))
-        losses.append(max(-diff, 0.0))
-    avg_gain = sum(gains[-period:]) / period
-    avg_loss = sum(losses[-period:]) / period
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return round(100.0 - (100.0 / (1.0 + rs)), 2)
-
-
-def _atr(highs, lows, closes, period=14):
-    if len(closes) < period + 1:
-        return (highs[-1] - lows[-1]) if highs and lows else 0.0
-    trs = []
-    for i in range(1, len(closes)):
-        tr = max(
-            highs[i] - lows[i],
-            abs(highs[i] - closes[i - 1]),
-            abs(lows[i] - closes[i - 1]),
-        )
-        trs.append(tr)
-    return sum(trs[-period:]) / period
-
-
-def _bollinger(closes, period=20, mult=2.0):
-    if len(closes) < period:
-        p = closes[-1] if closes else 0.0
-        return p, p, p
-    window = closes[-period:]
-    mid = sum(window) / period
-    var = sum((x - mid) ** 2 for x in window) / period
-    std = var ** 0.5
-    return mid - mult * std, mid, mid + mult * std
-
-
-class BybitSRBot:
+class DeltaCoveredCallBot:
     def __init__(self, firebase_url: str = ""):
         self.firebase_url = firebase_url.rstrip("/") if firebase_url else ""
         self.lock = threading.Lock()
         self.running = False
         self.thread = None
-
-        self.prices = {}
-        self.all_symbols = []
-        self.top_volatile = []
-        self.sr_cache = {}       # symbol -> indicator dict
-        self.last_tickers_fetch = 0.0
-        self.last_sr_fetch = {}  # symbol -> timestamp
+        self.cached_calls = []
 
         self.state = {
             "bot_running": False,
-            "db_synced": False,
             "last_update": "Never",
+            "db_synced": False,
             "starting_balance": STARTING_BALANCE,
-            "realized_pnl": 0.0,
-            "total_fees": 0.0,
-            "total_trades": 0,
-            "wins": 0,
-            "losses": 0,
             "settings": {
-                "lot_margin_usd": 10.0,
-                "leverage": 1.0,
-                "max_lots_per_coin": 5,
-                "min_drop_step_pct": 0.8,  # Next lot needs price below last lot + support
-                "check_interval_sec": 6,
+                "fut_qty": 5,
+                "opt_qty": 5,
+                "strike_distance_pct": 1.5,
+                "expiry_dte": 3,
+                "profit_target_pct": 75.0,
+                "custom_fut_entry": 0.0,
+                "custom_opt_strike": 0.0,
             },
-            # Each item: {"symbol": "BTCUSDT", "color": "#58a6ff"}
-            "selected_coins": [
-                {"symbol": "BTCUSDT", "color": COIN_COLORS[0]}
-            ],
-            # symbol -> list of open lots (NO averaging)
-            "open_lots": {},
-            # symbol -> realized pnl for that coin
-            "coin_realized_pnl": {},
+            "market": {
+                "btc_price": 0.0,
+                "suggested_strike": 0.0,
+                "suggested_symbol": "",
+                "suggested_premium": 0.0,
+                "suggested_expiry": "",
+            },
+            "future_pos": None,
+            "active_option": None,
+            "realized_fut_pnl": 0.0,
+            "realized_opt_pnl": 0.0,
+            "total_fees": 0.0,
             "history": [],
         }
 
@@ -118,8 +56,8 @@ class BybitSRBot:
             self.state["db_synced"] = False
             return
         try:
-            url = f"{self.firebase_url}/bybit_sr_bot.json"
-            res = requests.put(url, json=self.state, timeout=6)
+            url = f"{self.firebase_url}/delta_covered_call.json"
+            res = requests.put(url, json=self.state, timeout=5)
             self.state["db_synced"] = (res.status_code == 200)
         except Exception:
             self.state["db_synced"] = False
@@ -128,319 +66,248 @@ class BybitSRBot:
         if not self.firebase_url:
             return
         try:
-            url = f"{self.firebase_url}/bybit_sr_bot.json"
-            res = requests.get(url, timeout=6)
+            url = f"{self.firebase_url}/delta_covered_call.json"
+            res = requests.get(url, timeout=5)
             if res.status_code == 200 and res.json():
                 saved = res.json()
                 with self.lock:
                     for k in [
-                        "starting_balance", "realized_pnl", "total_fees",
-                        "total_trades", "wins", "losses", "settings",
-                        "selected_coins", "open_lots", "coin_realized_pnl",
-                        "history", "bot_running"
+                        "starting_balance", "settings", "future_pos",
+                        "active_option", "realized_fut_pnl", "realized_opt_pnl",
+                        "total_fees", "history", "bot_running"
                     ]:
-                        if k in saved and saved[k] is not None:
+                        if k in saved:
                             self.state[k] = saved[k]
                 self.state["db_synced"] = True
         except Exception:
             self.state["db_synced"] = False
 
-    def _fetch_tickers(self):
+    def _estimate_option_fee(self, spot_price: float, premium: float, qty: int) -> float:
+        notional = spot_price * qty * CONTRACT_SIZE
+        prem_val = premium * qty * CONTRACT_SIZE
+        base_fee = min(notional * 0.0003, prem_val * 0.035)
+        return round(base_fee * 1.18, 4)
+
+    def _fetch_delta_data(self):
+        res = requests.get(DELTA_TICKERS_URL, timeout=8)
+        res.raise_for_status()
+        return res.json().get("result", [])
+
+    def _get_symbol_dte(self, exp_str: str) -> float:
         try:
-            res = requests.get(BYBIT_TICKERS_URL, timeout=8)
-            if res.status_code != 200:
-                return
-            items = res.json().get("result", {}).get("list", [])
-            usdt_items, syms = [], []
-            for item in items:
-                sym = item.get("symbol", "")
-                if not sym.endswith("USDT"):
-                    continue
+            # Delta BTC options expire at 12:00 UTC (5:30 PM IST)
+            exp_dt = datetime.strptime(exp_str, "%d%m%y").replace(hour=12, minute=0, tzinfo=timezone.utc)
+            now_utc = datetime.now(timezone.utc)
+            return (exp_dt - now_utc).total_seconds() / 86400.0
+        except Exception:
+            return -1.0
+
+    def _parse_market(self, tickers, active_symbol: str = ""):
+        btc_price = 0.0
+        selectable_calls = []
+        active_ticker = None
+
+        for t in tickers:
+            sym = t.get("symbol", "")
+            if sym == "BTCUSD" or sym == "BTCUSDT":
+                mark = float(t.get("mark_price") or t.get("spot_price") or 0)
+                if mark > 0:
+                    btc_price = mark
+            elif sym.startswith("C-BTC-"):
                 try:
-                    last_p = float(item.get("lastPrice") or 0)
-                    pct_24h = float(item.get("price24hPcnt") or 0) * 100.0
-                    turnover = float(item.get("turnover24h") or 0)
-                    if last_p > 0:
-                        self.prices[sym] = last_p
-                        syms.append(sym)
-                        if turnover > 5_000_000:
-                            usdt_items.append({
-                                "symbol": sym,
-                                "price": last_p,
-                                "change_24h_pct": round(pct_24h, 2),
-                                "abs_change": abs(pct_24h),
-                            })
+                    parts = sym.split("-")
+                    strike = float(parts[2])
+                    exp_str = parts[3]
+                    dte = self._get_symbol_dte(exp_str)
+                    mark_price = float(t.get("mark_price") or 0)
+
+                    # Always capture active option live price regardless of DTE
+                    if active_symbol and sym == active_symbol:
+                        active_ticker = {
+                            "symbol": sym,
+                            "strike": strike,
+                            "expiry": exp_str,
+                            "dte": dte,
+                            "mark_price": mark_price,
+                        }
+
+                    # For new entries, keep only options with > 0.5 day (12h) left
+                    if dte > 0.5 and mark_price > 0:
+                        selectable_calls.append({
+                            "symbol": sym,
+                            "strike": strike,
+                            "expiry": exp_str,
+                            "dte": dte,
+                            "mark_price": mark_price,
+                        })
                 except Exception:
                     continue
-            usdt_items.sort(key=lambda x: x["abs_change"], reverse=True)
-            with self.lock:
-                self.all_symbols = sorted(syms)
-                self.top_volatile = usdt_items[:10]
-            self.last_tickers_fetch = time.time()
-        except Exception as e:
-            print(f"[Bybit SR Tickers Error] {e}")
 
-    def _fetch_klines(self, symbol: str, interval: str = "60", limit: int = 80):
-        """interval: '60'=1h, '120'=2h, '240'=4h"""
-        try:
-            params = {
-                "category": "linear",
-                "symbol": symbol,
-                "interval": interval,
-                "limit": limit,
-            }
-            res = requests.get(BYBIT_KLINE_URL, params=params, timeout=6)
-            if res.status_code != 200:
-                return []
-            raw = res.json().get("result", {}).get("list", [])
-            # Bybit returns newest first -> reverse to oldest first
-            raw.reverse()
-            candles = []
-            for c in raw:
-                candles.append({
-                    "open": float(c[1]),
-                    "high": float(c[2]),
-                    "low": float(c[3]),
-                    "close": float(c[4]),
-                })
-            return candles
-        except Exception:
-            return []
+        return btc_price, selectable_calls, active_ticker
 
-    def _calc_sr_for_symbol(self, symbol: str):
-        cur_p = self.prices.get(symbol, 0.0)
-        if cur_p <= 0:
+    def _select_call(self, calls, btc_price, dist_pct, target_dte, custom_strike=0.0):
+        if not calls or btc_price <= 0:
             return None
+        target_strike = custom_strike if custom_strike > 0 else btc_price * (1 + dist_pct / 100.0)
+        best_call = min(
+            calls,
+            key=lambda c: (abs(c["dte"] - target_dte) * 2000) + abs(c["strike"] - target_strike)
+        )
+        return best_call
 
-        c1h = self._fetch_klines(symbol, "60", 60)
-        c2h = self._fetch_klines(symbol, "120", 48)
-        c4h = self._fetch_klines(symbol, "240", 36)
-        if not c1h:
-            return None
-
-        supports = []
-        resistances = []
-
-        for candles in [c1h, c2h, c4h]:
-            if len(candles) < 10:
-                continue
-            highs = [x["high"] for x in candles]
-            lows = [x["low"] for x in candles]
-            closes = [x["close"] for x in candles]
-
-            # Classic Pivot Points from previous candle
-            ph, pl, pc = highs[-2], lows[-2], closes[-2]
-            pivot = (ph + pl + pc) / 3.0
-            s1 = (2 * pivot) - ph
-            r1 = (2 * pivot) - pl
-            s2 = pivot - (ph - pl)
-            r2 = pivot + (ph - pl)
-
-            # Swing Low / High of recent window
-            swing_low = min(lows[-12:])
-            swing_high = max(highs[-12:])
-
-            # Bollinger Bands
-            bb_low, bb_mid, bb_high = _bollinger(closes, 20, 2.0)
-
-            # EMA 20 / 50
-            ema20 = _ema(closes, 20)
-            ema50 = _ema(closes, min(50, len(closes)))
-
-            for lvl in [s1, s2, swing_low, bb_low, ema20, ema50]:
-                if 0 < lvl <= cur_p * 1.002:
-                    supports.append(lvl)
-            for lvl in [r1, r2, swing_high, bb_high, bb_mid, ema20, ema50]:
-                if lvl >= cur_p * 1.004:
-                    resistances.append(lvl)
-
-        highs_1h = [x["high"] for x in c1h]
-        lows_1h = [x["low"] for x in c1h]
-        closes_1h = [x["close"] for x in c1h]
-        rsi_1h = _rsi(closes_1h, 14)
-        atr_1h = _atr(highs_1h, lows_1h, closes_1h, 14)
-
-        # Fallback using ATR if needed
-        if supports:
-            supports.sort(reverse=True)  # Nearest support below current price
-            nearest_support = supports[0]
-            # Next lower support level for multi-lot entry
-            lower_supports = [s for s in supports if s < nearest_support * 0.992]
-            next_support = lower_supports[0] if lower_supports else max(0.0, nearest_support - atr_1h)
-        else:
-            nearest_support = max(0.0, cur_p - atr_1h * 0.8)
-            next_support = max(0.0, cur_p - atr_1h * 1.6)
-
-        if resistances:
-            resistances.sort()  # Nearest resistance above current price
-            nearest_resistance = resistances[0]
-            # Ensure target gives reasonable reward above support/entry
-            if nearest_resistance < cur_p * 1.008:
-                far_res = [r for r in resistances if r >= cur_p * 1.008]
-                nearest_resistance = far_res[0] if far_res else (cur_p + atr_1h * 1.2)
-        else:
-            nearest_resistance = cur_p + atr_1h * 1.2
-
-        data = {
-            "support": round(nearest_support, 6),
-            "next_support": round(next_support, 6),
-            "resistance": round(nearest_resistance, 6),
-            "rsi_1h": rsi_1h,
-            "atr_1h": round(atr_1h, 6),
-            "updated_at": self._now_str(),
-        }
-        self.sr_cache[symbol] = data
-        self.last_sr_fetch[symbol] = time.time()
-        return data
-
-    def _log_history(self, symbol, action, lot_id, entry_p, exit_p, target_p, reason, net_pnl):
-        self.state["history"].insert(0, {
-            "time": self._now_str(),
-            "symbol": symbol,
-            "action": action,
-            "lot_id": lot_id,
-            "entry": round(entry_p, 6) if entry_p else "-",
-            "exit": round(exit_p, 6) if exit_p else "-",
-            "target": round(target_p, 6) if target_p else "-",
-            "reason": reason,
-            "pnl": round(net_pnl, 5) if net_pnl is not None else "-",
-        })
-        self.state["history"] = self.state["history"][:100]
-
-    def _open_lot_locked(self, symbol: str, cur_p: float, target_res: float, support_used: float, reason: str):
+    def _refresh_suggested_locked(self):
+        btc_price = self.state["market"]["btc_price"]
+        if btc_price <= 0 or not self.cached_calls:
+            return
         s = self.state["settings"]
-        margin = float(s.get("lot_margin_usd", 10.0))
-        lev = float(s.get("leverage", 1.0))
-        notional = margin * lev
-        qty = notional / cur_p
-        entry_fee = notional * TAKER_FEE_RATE
+        suggested = self._select_call(
+            self.cached_calls, btc_price,
+            s["strike_distance_pct"], s["expiry_dte"], s["custom_opt_strike"]
+        )
+        if suggested:
+            self.state["market"]["suggested_strike"] = suggested["strike"]
+            self.state["market"]["suggested_symbol"] = suggested["symbol"]
+            self.state["market"]["suggested_premium"] = round(suggested["mark_price"], 2)
+            self.state["market"]["suggested_expiry"] = suggested["expiry"]
 
-        # Ensure resistance target is strictly above entry price
-        if target_res <= cur_p * 1.005:
-            sr = self.sr_cache.get(symbol, {})
-            atr = sr.get("atr_1h", cur_p * 0.015)
-            target_res = cur_p + max(atr * 1.1, cur_p * 0.012)
+    def _log_history(self, action, strike, entry_p, exit_p, reason, pnl):
+        entry = {
+            "time": self._now_str(),
+            "action": action,
+            "strike": strike,
+            "entry": round(entry_p, 2),
+            "exit": round(exit_p, 2) if exit_p is not None else "-",
+            "reason": reason,
+            "pnl": round(pnl, 4) if pnl is not None else "-",
+        }
+        self.state["history"].insert(0, entry)
+        self.state["history"] = self.state["history"][:60]
 
-        est_gross = (target_res - cur_p) * qty
-        est_exit_fee = (target_res * qty) * TAKER_FEE_RATE
-        est_profit = est_gross - entry_fee - est_exit_fee
-
-        lots = self.state["open_lots"].setdefault(symbol, [])
-        lot_num = len(lots) + 1
-        lot = {
-            "id": f"L{lot_num}-{int(time.time()) % 10000}",
-            "symbol": symbol,
-            "entry_price": round(cur_p, 6),
-            "target_price": round(target_res, 6),
-            "support_ref": round(support_used, 6),
-            "margin": margin,
-            "leverage": lev,
-            "notional": round(notional, 2),
-            "qty": qty,
-            "entry_fee": round(entry_fee, 5),
-            "est_profit": round(est_profit, 5),
+    def _open_new_option_locked(self, chosen, opt_qty, spot_price, reason="Auto Entry"):
+        fee = self._estimate_option_fee(spot_price, chosen["mark_price"], opt_qty)
+        self.state["total_fees"] = round(self.state["total_fees"] + fee, 4)
+        self.state["active_option"] = {
+            "symbol": chosen["symbol"],
+            "strike": chosen["strike"],
+            "expiry": chosen["expiry"],
+            "entry_price": chosen["mark_price"],
+            "current_price": chosen["mark_price"],
+            "qty": opt_qty,
             "opened_at": self._now_str(),
         }
-        lots.append(lot)
-        self.state["total_fees"] = round(self.state["total_fees"] + entry_fee, 5)
-        self._log_history(symbol, "BUY LOT", lot["id"], cur_p, None, target_res, reason, None)
+        self._log_history("Opened Call", chosen["strike"], chosen["mark_price"], None, reason, None)
 
-    def _close_lot_locked(self, symbol: str, lot_index: int, exit_p: float, reason: str):
-        lots = self.state["open_lots"].get(symbol, [])
-        if lot_index < 0 or lot_index >= len(lots):
+    def _close_option_locked(self, spot_price, reason, override_exit_price=None):
+        opt = self.state["active_option"]
+        if not opt:
             return
-        lot = lots.pop(lot_index)
-        qty = lot["qty"]
-        entry_p = lot["entry_price"]
-        gross_pnl = (exit_p - entry_p) * qty
-        exit_fee = (exit_p * qty) * TAKER_FEE_RATE
-        net_pnl = gross_pnl - exit_fee - lot.get("entry_fee", 0.0)
+        cur_p = opt["current_price"] if override_exit_price is None else override_exit_price
+        ent_p = opt["entry_price"]
+        gross_pnl = (ent_p - cur_p) * opt["qty"] * CONTRACT_SIZE
+        exit_fee = self._estimate_option_fee(spot_price, cur_p, opt["qty"])
+        self.state["total_fees"] = round(self.state["total_fees"] + exit_fee, 4)
+        self.state["realized_opt_pnl"] = round(self.state["realized_opt_pnl"] + gross_pnl, 4)
+        self._log_history("Closed Call", opt["strike"], ent_p, cur_p, reason, gross_pnl)
+        self.state["active_option"] = None
 
-        self.state["total_fees"] = round(self.state["total_fees"] + exit_fee, 5)
-        self.state["realized_pnl"] = round(self.state["realized_pnl"] + net_pnl, 5)
-        self.state["coin_realized_pnl"][symbol] = round(
-            self.state["coin_realized_pnl"].get(symbol, 0.0) + net_pnl, 5
-        )
-        self.state["total_trades"] += 1
-        if net_pnl >= 0:
-            self.state["wins"] += 1
-        else:
-            self.state["losses"] += 1
-
-        self._log_history(symbol, "SELL LOT", lot["id"], entry_p, exit_p, lot["target_price"], reason, net_pnl)
+    def _close_future_locked(self, spot_price, reason):
+        fut = self.state["future_pos"]
+        if not fut or spot_price <= 0:
+            return
+        ent_p = fut["entry_price"]
+        gross_pnl = (spot_price - ent_p) * fut["qty"] * CONTRACT_SIZE
+        self.state["realized_fut_pnl"] = round(self.state["realized_fut_pnl"] + gross_pnl, 4)
+        self._log_history("Closed Future (1x)", "-", ent_p, spot_price, reason, gross_pnl)
+        self.state["future_pos"] = None
 
     def step(self):
-        now = time.time()
-        if now - self.last_tickers_fetch > 10 or not self.prices:
-            self._fetch_tickers()
+        try:
+            with self.lock:
+                active_sym = self.state["active_option"]["symbol"] if self.state["active_option"] else ""
 
-        with self.lock:
-            coins = [c["symbol"] for c in self.state["selected_coins"]]
-            is_run = self.state["bot_running"]
-            s = dict(self.state["settings"])
-
-        for sym in coins:
-            if now - self.last_sr_fetch.get(sym, 0) > 60 or sym not in self.sr_cache:
-                self._calc_sr_for_symbol(sym)
-
-        changed = False
-        with self.lock:
-            self.state["last_update"] = self._now_str()
-            if not is_run:
+            tickers = self._fetch_delta_data()
+            btc_price, calls, active_ticker = self._parse_market(tickers, active_sym)
+            if btc_price <= 0:
                 return
 
-            max_lots = int(s.get("max_lots_per_coin", 5))
-            min_drop_pct = float(s.get("min_drop_step_pct", 0.8))
+            with self.lock:
+                self.cached_calls = calls
+                s = self.state["settings"]
+                self.state["market"]["btc_price"] = round(btc_price, 2)
+                self._refresh_suggested_locked()
+                self.state["last_update"] = self._now_str()
 
-            for sym in coins:
-                cur_p = self.prices.get(sym, 0.0)
-                sr = self.sr_cache.get(sym)
-                if cur_p <= 0 or not sr:
-                    continue
+                # Always update live mark price of active option even if paused
+                opt = self.state["active_option"]
+                if opt and active_ticker:
+                    if active_ticker["mark_price"] >= 0:
+                        opt["current_price"] = active_ticker["mark_price"]
 
-                lots = self.state["open_lots"].setdefault(sym, [])
+                if not self.state["bot_running"]:
+                    return
 
-                # 1. Check independent exit for EACH lot (No averaging)
-                for idx in range(len(lots) - 1, -1, -1):
-                    lot = lots[idx]
-                    if cur_p >= lot["target_price"]:
-                        self._close_lot_locked(sym, idx, cur_p, "Resistance Hit (TP)")
-                        changed = True
+                if self.state["future_pos"] is None:
+                    entry_p = s["custom_fut_entry"] if s["custom_fut_entry"] > 0 else btc_price
+                    self.state["future_pos"] = {
+                        "entry_price": round(entry_p, 2),
+                        "qty": int(s["fut_qty"]),
+                        "opened_at": self._now_str(),
+                    }
+                    self._log_history("Opened Future (1x)", "-", entry_p, None, "Initial Entry", None)
+                    self.save_to_firebase()
 
-                # 2. Check entry if under max lots
-                if len(lots) < max_lots:
-                    if len(lots) == 0:
-                        # First lot: buy when price is near/at calculated support (within 0.6% buffer)
-                        if cur_p <= sr["support"] * 1.006:
-                            self._open_lot_locked(
-                                sym, cur_p, sr["resistance"], sr["support"],
-                                f"Support Entry (1h/2h/4h, RSI {sr['rsi_1h']})"
-                            )
-                            changed = True
-                    else:
-                        # Subsequent lot: do NOT close previous lot; buy at lower support
-                        lowest_entry = min(l["entry_price"] for l in lots)
-                        drop_ok = cur_p <= lowest_entry * (1.0 - min_drop_pct / 100.0)
-                        at_lower_sup = cur_p <= sr["next_support"] * 1.005 or cur_p <= sr["support"] * 1.002
-                        if drop_ok and at_lower_sup:
-                            self._open_lot_locked(
-                                sym, cur_p, sr["resistance"], sr["next_support"],
-                                f"Lower Support Lot #{len(lots) + 1}"
-                            )
-                            changed = True
+                if self.state["active_option"] is None:
+                    chosen = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"], s["custom_opt_strike"])
+                    if chosen:
+                        self._open_new_option_locked(chosen, int(s["opt_qty"]), btc_price, "Initial Call Short")
+                        self.save_to_firebase()
+                    return
 
-        if changed:
-            self.save_to_firebase()
+                opt = self.state["active_option"]
+                cur_p = opt["current_price"]
+                ent_p = opt["entry_price"]
+                if ent_p <= 0:
+                    return
+
+                # Condition 0: Option expired or missing from API or <= 30 min left
+                opt_dte = self._get_symbol_dte(opt["expiry"])
+                if active_ticker is None or opt_dte <= 0.02:
+                    intrinsic = max(0.0, btc_price - opt["strike"])
+                    exit_p = cur_p if active_ticker is not None else intrinsic
+                    reason = "Auto Roll (Near Expiry)" if active_ticker is not None else "Auto Roll (Expired)"
+                    self._close_option_locked(btc_price, reason, override_exit_price=exit_p)
+                    new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
+                    if new_call:
+                        self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, "Auto Re-entry (New Expiry)")
+                    self.save_to_firebase()
+                    return
+
+                profit_pct = ((ent_p - cur_p) / ent_p) * 100.0
+                target_pct = float(s["profit_target_pct"])
+
+                # Condition A: Profit Target hit
+                if profit_pct >= target_pct:
+                    self._close_option_locked(btc_price, f"{target_pct:.0f}% Profit Booked")
+                    new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
+                    if new_call:
+                        self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, f"Auto Re-entry ({s['strike_distance_pct']}%)")
+                    self.save_to_firebase()
+
+                # Condition B: Spot hit Strike
+                elif btc_price >= opt["strike"]:
+                    self._close_option_locked(btc_price, "Spot Hit Strike")
+                    new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
+                    if new_call:
+                        self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, "Auto Roll Up")
+                    self.save_to_firebase()
+
+        except Exception as e:
+            print(f"[Bot Error] {e}")
 
     def _loop(self):
         while self.running:
-            try:
-                self.step()
-            except Exception as e:
-                print(f"[Bybit SR Loop Error] {e}")
-            with self.lock:
-                wait_s = max(3, int(self.state["settings"].get("check_interval_sec", 6)))
-            time.sleep(wait_s)
+            self.step()
+            time.sleep(6)
 
     def start_background(self):
         if not self.running:
@@ -448,155 +315,118 @@ class BybitSRBot:
             self.thread = threading.Thread(target=self._loop, daemon=True)
             self.thread.start()
 
-    def add_coin(self, symbol: str):
-        sym = symbol.strip().upper()
-        if not sym.endswith("USDT"):
-            return False, "Only USDT Perpetual symbols supported."
+    def get_dashboard_data(self):
         with self.lock:
-            existing = [c["symbol"] for c in self.state["selected_coins"]]
-            if sym in existing:
-                return False, f"{sym} already added."
-            if len(existing) >= MAX_COINS:
-                return False, f"Maximum {MAX_COINS} coins allowed at a time."
-            used_colors = {c["color"] for c in self.state["selected_coins"]}
-            color = next((col for col in COIN_COLORS if col not in used_colors), COIN_COLORS[len(existing) % len(COIN_COLORS)])
-            self.state["selected_coins"].append({"symbol": sym, "color": color})
-            self.state["open_lots"].setdefault(sym, [])
-            self.save_to_firebase()
-        threading.Thread(target=self._calc_sr_for_symbol, args=(sym,), daemon=True).start()
-        return True, "Added"
+            btc = self.state["market"]["btc_price"]
+            fut = self.state["future_pos"]
+            opt = self.state["active_option"]
+            start_bal = float(self.state.get("starting_balance", STARTING_BALANCE))
 
-    def remove_coin(self, symbol: str):
-        sym = symbol.strip().upper()
-        with self.lock:
-            # Close any open lots for this coin before removing
-            cur_p = self.prices.get(sym, 0.0)
-            lots = self.state["open_lots"].get(sym, [])
-            for idx in range(len(lots) - 1, -1, -1):
-                exit_p = cur_p if cur_p > 0 else lots[idx]["entry_price"]
-                self._close_lot_locked(sym, idx, exit_p, "Coin Removed")
-            self.state["selected_coins"] = [c for c in self.state["selected_coins"] if c["symbol"] != sym]
-            self.save_to_firebase()
-        return True
+            fut_pnl = 0.0
+            fut_value = 0.0
+            if fut and btc > 0:
+                fut_value = fut["entry_price"] * fut["qty"] * CONTRACT_SIZE
+                fut_pnl = (btc - fut["entry_price"]) * fut["qty"] * CONTRACT_SIZE
 
-    def manual_buy_lot(self, symbol: str):
-        sym = symbol.strip().upper()
-        cur_p = self.prices.get(sym, 0.0)
-        if cur_p <= 0:
-            return False
-        if sym not in self.sr_cache:
-            self._calc_sr_for_symbol(sym)
-        sr = self.sr_cache.get(sym, {"support": cur_p, "resistance": cur_p * 1.02})
-        with self.lock:
-            max_lots = int(self.state["settings"].get("max_lots_per_coin", 5))
-            if len(self.state["open_lots"].get(sym, [])) >= max_lots:
-                return False
-            self._open_lot_locked(sym, cur_p, sr["resistance"], sr["support"], "Manual Support Buy")
-            self.save_to_firebase()
-        return True
+            opt_unr_pnl = 0.0
+            opt_profit_pct = 0.0
+            opt_margin_locked = 0.0
+            if opt:
+                opt_unr_pnl = (opt["entry_price"] - opt["current_price"]) * opt["qty"] * CONTRACT_SIZE
+                opt_margin_locked = opt["strike"] * opt["qty"] * CONTRACT_SIZE * 0.20
+                if opt["entry_price"] > 0:
+                    opt_profit_pct = ((opt["entry_price"] - opt["current_price"]) / opt["entry_price"]) * 100.0
 
-    def manual_close_lot(self, symbol: str, lot_id: str):
-        sym = symbol.strip().upper()
-        cur_p = self.prices.get(sym, 0.0)
-        with self.lock:
-            lots = self.state["open_lots"].get(sym, [])
-            for i, l in enumerate(lots):
-                if l["id"] == lot_id:
-                    self._close_lot_locked(sym, i, cur_p if cur_p > 0 else l["entry_price"], "Manual Close Lot")
-                    self.save_to_firebase()
-                    return True
-        return False
+            total_locked = fut_value + opt_margin_locked
+            realized_fut = float(self.state.get("realized_fut_pnl", 0.0))
+            realized_opt = float(self.state.get("realized_opt_pnl", 0.0))
+            net_pnl = realized_fut + fut_pnl + realized_opt + opt_unr_pnl - self.state["total_fees"]
+            current_balance = start_bal + net_pnl
+            available_balance = max(0.0, current_balance - total_locked)
+
+            breakeven = 0.0
+            if fut and fut["qty"] > 0:
+                opt_credit_per_btc = realized_opt / (fut["qty"] * CONTRACT_SIZE)
+                breakeven = fut["entry_price"] - opt_credit_per_btc
+
+            return {
+                **self.state,
+                "computed": {
+                    "fut_pnl": round(fut_pnl, 4),
+                    "fut_value": round(fut_value, 2),
+                    "opt_unr_pnl": round(opt_unr_pnl, 4),
+                    "opt_margin_locked": round(opt_margin_locked, 2),
+                    "total_locked": round(total_locked, 2),
+                    "available_balance": round(available_balance, 2),
+                    "opt_profit_pct": round(opt_profit_pct, 2),
+                    "net_pnl": round(net_pnl, 4),
+                    "current_balance": round(current_balance, 2),
+                    "breakeven": round(breakeven, 2),
+                },
+            }
 
     def set_running(self, status: bool):
         with self.lock:
             self.state["bot_running"] = status
+            self._refresh_suggested_locked()
             self.save_to_firebase()
+        if status:
+            self.step()
+
+    def manual_roll_call(self):
+        with self.lock:
+            btc_price = self.state["market"]["btc_price"]
+            if btc_price <= 0:
+                return False
+            if self.state["active_option"]:
+                self._close_option_locked(btc_price, "Manual Roll Call")
+            s = self.state["settings"]
+            new_call = self._select_call(
+                self.cached_calls, btc_price,
+                s["strike_distance_pct"], s["expiry_dte"], s["custom_opt_strike"]
+            )
+            if new_call:
+                self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, "Manual Roll Re-entry")
+            self.save_to_firebase()
+            return True
+
+    def manual_close_future(self):
+        with self.lock:
+            btc_price = self.state["market"]["btc_price"]
+            if not self.state["future_pos"] or btc_price <= 0:
+                return False
+            self._close_future_locked(btc_price, "Manual Close Future")
+            self.save_to_firebase()
+            return True
+
+    def manual_close_all(self):
+        with self.lock:
+            btc_price = self.state["market"]["btc_price"]
+            self.state["bot_running"] = False
+            if self.state["active_option"] and btc_price > 0:
+                self._close_option_locked(btc_price, "Manual Close All")
+            if self.state["future_pos"] and btc_price > 0:
+                self._close_future_locked(btc_price, "Manual Close All")
+            self.save_to_firebase()
+            return True
 
     def update_settings(self, new_settings: dict):
         with self.lock:
-            for k in ["lot_margin_usd", "leverage", "max_lots_per_coin", "min_drop_step_pct", "check_interval_sec"]:
+            for k in ["fut_qty", "opt_qty", "strike_distance_pct", "expiry_dte", "profit_target_pct", "custom_fut_entry", "custom_opt_strike"]:
                 if k in new_settings and new_settings[k] is not None:
                     self.state["settings"][k] = float(new_settings[k])
+            self._refresh_suggested_locked()
             self.save_to_firebase()
 
     def reset_demo(self):
         with self.lock:
             self.state["bot_running"] = False
             self.state["starting_balance"] = STARTING_BALANCE
-            self.state["realized_pnl"] = 0.0
+            self.state["future_pos"] = None
+            self.state["active_option"] = None
+            self.state["realized_fut_pnl"] = 0.0
+            self.state["realized_opt_pnl"] = 0.0
             self.state["total_fees"] = 0.0
-            self.state["total_trades"] = 0
-            self.state["wins"] = 0
-            self.state["losses"] = 0
-            self.state["open_lots"] = {c["symbol"]: [] for c in self.state["selected_coins"]}
-            self.state["coin_realized_pnl"] = {}
             self.state["history"] = []
+            self._refresh_suggested_locked()
             self.save_to_firebase()
-
-    def get_dashboard_data(self):
-        with self.lock:
-            start_bal = float(self.state.get("starting_balance", STARTING_BALANCE))
-            realized = float(self.state.get("realized_pnl", 0.0))
-            total_unrealized = 0.0
-            total_locked = 0.0
-            coin_cards = []
-
-            for c in self.state["selected_coins"]:
-                sym = c["symbol"]
-                cur_p = self.prices.get(sym, 0.0)
-                sr = self.sr_cache.get(sym, {})
-                lots_view = []
-                coin_unr = 0.0
-                coin_locked = 0.0
-
-                for l in self.state["open_lots"].get(sym, []):
-                    u_pnl = (cur_p - l["entry_price"]) * l["qty"] if cur_p > 0 else 0.0
-                    coin_unr += u_pnl
-                    coin_locked += l["margin"]
-                    lots_view.append({
-                        **l,
-                        "live_price": round(cur_p, 6),
-                        "unrealized_pnl": round(u_pnl, 5),
-                        "distance_to_tp_pct": round(((l["target_price"] - cur_p) / cur_p) * 100.0, 2) if cur_p > 0 else 0.0,
-                    })
-
-                total_unrealized += coin_unr
-                total_locked += coin_locked
-                c_real = float(self.state["coin_realized_pnl"].get(sym, 0.0))
-
-                coin_cards.append({
-                    "symbol": sym,
-                    "color": c["color"],
-                    "live_price": round(cur_p, 6),
-                    "sr": sr,
-                    "lots": lots_view,
-                    "coin_unrealized_pnl": round(coin_unr, 5),
-                    "coin_realized_pnl": round(c_real, 5),
-                    "coin_total_pnl": round(c_real + coin_unr, 5),
-                    "coin_locked": round(coin_locked, 2),
-                })
-
-            current_balance = start_bal + realized + total_unrealized
-            available_balance = max(0.0, current_balance - total_locked)
-
-            return {
-                "bot_running": self.state["bot_running"],
-                "db_synced": self.state["db_synced"],
-                "last_update": self.state["last_update"],
-                "starting_balance": start_bal,
-                "current_balance": round(current_balance, 4),
-                "available_balance": round(available_balance, 2),
-                "total_locked": round(total_locked, 2),
-                "realized_pnl": round(realized, 5),
-                "unrealized_pnl": round(total_unrealized, 5),
-                "net_pnl": round(realized + total_unrealized, 5),
-                "total_fees": round(self.state["total_fees"], 5),
-                "total_trades": self.state["total_trades"],
-                "wins": self.state["wins"],
-                "losses": self.state["losses"],
-                "settings": self.state["settings"],
-                "coin_cards": coin_cards,
-                "top_volatile": self.top_volatile,
-                "all_symbols": self.all_symbols,
-                "history": self.state["history"],
-            }
