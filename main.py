@@ -3,14 +3,14 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from bot_engine import DeltaCoveredCallBot
-from bybit_engine import BybitMsScalperBot
+from bybit_engine import BybitSRBot
 
 app = FastAPI(title="Delta & Bybit Multi-Bot Dashboard")
 
 FIREBASE_URL = os.getenv("FIREBASE_URL", "") or os.getenv("FIREBASE_DB_URL", "")
 
 delta_bot = DeltaCoveredCallBot(firebase_url=FIREBASE_URL)
-bybit_bot = BybitMsScalperBot(firebase_url=FIREBASE_URL)
+bybit_bot = BybitSRBot(firebase_url=FIREBASE_URL)
 
 @app.on_event("startup")
 def startup_event():
@@ -67,16 +67,20 @@ def reset_bot():
     delta_bot.reset_demo()
     return {"ok": True}
 
-# ---------- BYBIT MS SCALPER ROUTES ----------
+# ---------- BYBIT S/R MULTI-LOT ROUTES ----------
 class BybitSettingsPayload(BaseModel):
-    symbol: str = "BTCUSDT"
-    direction: str = "LONG"
-    margin_usd: float = 10.0
-    leverage: float = 10.0
-    interval_sec: float = 5
-    start_delay_sec: float = 30
-    entry_ms: float = 5
-    exit_ms: float = 800
+    lot_margin_usd: float = 10.0
+    leverage: float = 1.0
+    max_lots_per_coin: float = 5
+    min_drop_step_pct: float = 0.8
+    check_interval_sec: float = 6
+
+class CoinPayload(BaseModel):
+    symbol: str
+
+class CloseLotPayload(BaseModel):
+    symbol: str
+    lot_id: str
 
 @app.get("/bybit")
 def serve_bybit():
@@ -95,6 +99,23 @@ def bybit_start():
 def bybit_stop():
     bybit_bot.set_running(False)
     return {"ok": True, "bot_running": False}
+
+@app.post("/api/bybit/add_coin")
+def bybit_add_coin(payload: CoinPayload):
+    ok, msg = bybit_bot.add_coin(payload.symbol)
+    return {"ok": ok, "msg": msg}
+
+@app.post("/api/bybit/remove_coin")
+def bybit_remove_coin(payload: CoinPayload):
+    return {"ok": bybit_bot.remove_coin(payload.symbol)}
+
+@app.post("/api/bybit/buy_lot")
+def bybit_buy_lot(payload: CoinPayload):
+    return {"ok": bybit_bot.manual_buy_lot(payload.symbol)}
+
+@app.post("/api/bybit/close_lot")
+def bybit_close_lot(payload: CloseLotPayload):
+    return {"ok": bybit_bot.manual_close_lot(payload.symbol, payload.lot_id)}
 
 @app.post("/api/bybit/settings")
 def bybit_settings(payload: BybitSettingsPayload):
