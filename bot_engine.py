@@ -93,9 +93,19 @@ class DeltaCoveredCallBot:
         res.raise_for_status()
         return res.json().get("result", [])
 
-    def _parse_market(self, tickers):
+    def _get_symbol_dte(self, exp_str: str) -> float:
+        try:
+            # Delta BTC options expire at 12:00 UTC (5:30 PM IST)
+            exp_dt = datetime.strptime(exp_str, "%d%m%y").replace(hour=12, minute=0, tzinfo=timezone.utc)
+            now_utc = datetime.now(timezone.utc)
+            return (exp_dt - now_utc).total_seconds() / 86400.0
+        except Exception:
+            return -1.0
+
+    def _parse_market(self, tickers, active_symbol: str = ""):
         btc_price = 0.0
-        calls = []
+        selectable_calls = []
+        active_ticker = None
 
         for t in tickers:
             sym = t.get("symbol", "")
@@ -108,12 +118,22 @@ class DeltaCoveredCallBot:
                     parts = sym.split("-")
                     strike = float(parts[2])
                     exp_str = parts[3]
-                    exp_dt = datetime.strptime(exp_str, "%d%m%y").replace(tzinfo=timezone.utc)
-                    now_utc = datetime.now(timezone.utc)
-                    dte = (exp_dt - now_utc).total_seconds() / 86400.0
+                    dte = self._get_symbol_dte(exp_str)
                     mark_price = float(t.get("mark_price") or 0)
-                    if dte > 0.2 and mark_price > 0:
-                        calls.append({
+
+                    # Always capture active option live price regardless of DTE
+                    if active_symbol and sym == active_symbol:
+                        active_ticker = {
+                            "symbol": sym,
+                            "strike": strike,
+                            "expiry": exp_str,
+                            "dte": dte,
+                            "mark_price": mark_price,
+                        }
+
+                    # For new entries, keep only options with > 0.5 day (12h) left
+                    if dte > 0.5 and mark_price > 0:
+                        selectable_calls.append({
                             "symbol": sym,
                             "strike": strike,
                             "expiry": exp_str,
@@ -123,7 +143,7 @@ class DeltaCoveredCallBot:
                 except Exception:
                     continue
 
-        return btc_price, calls
+        return btc_price, selectable_calls, active_ticker
 
     def _select_call(self, calls, btc_price, dist_pct, target_dte, custom_strike=0.0):
         if not calls or btc_price <= 0:
@@ -177,11 +197,11 @@ class DeltaCoveredCallBot:
         }
         self._log_history("Opened Call", chosen["strike"], chosen["mark_price"], None, reason, None)
 
-    def _close_option_locked(self, spot_price, reason):
+    def _close_option_locked(self, spot_price, reason, override_exit_price=None):
         opt = self.state["active_option"]
         if not opt:
             return
-        cur_p = opt["current_price"]
+        cur_p = opt["current_price"] if override_exit_price is None else override_exit_price
         ent_p = opt["entry_price"]
         gross_pnl = (ent_p - cur_p) * opt["qty"] * CONTRACT_SIZE
         exit_fee = self._estimate_option_fee(spot_price, cur_p, opt["qty"])
@@ -202,8 +222,11 @@ class DeltaCoveredCallBot:
 
     def step(self):
         try:
+            with self.lock:
+                active_sym = self.state["active_option"]["symbol"] if self.state["active_option"] else ""
+
             tickers = self._fetch_delta_data()
-            btc_price, calls = self._parse_market(tickers)
+            btc_price, calls, active_ticker = self._parse_market(tickers, active_sym)
             if btc_price <= 0:
                 return
 
@@ -215,11 +238,10 @@ class DeltaCoveredCallBot:
                 self.state["last_update"] = self._now_str()
 
                 # Always update live mark price of active option even if paused
-                if self.state["active_option"]:
-                    opt = self.state["active_option"]
-                    live_opt = next((c for c in calls if c["symbol"] == opt["symbol"]), None)
-                    if live_opt:
-                        opt["current_price"] = live_opt["mark_price"]
+                opt = self.state["active_option"]
+                if opt and active_ticker:
+                    if active_ticker["mark_price"] >= 0:
+                        opt["current_price"] = active_ticker["mark_price"]
 
                 if not self.state["bot_running"]:
                     return
@@ -247,9 +269,23 @@ class DeltaCoveredCallBot:
                 if ent_p <= 0:
                     return
 
+                # Condition 0: Option expired or missing from API or <= 30 min left
+                opt_dte = self._get_symbol_dte(opt["expiry"])
+                if active_ticker is None or opt_dte <= 0.02:
+                    intrinsic = max(0.0, btc_price - opt["strike"])
+                    exit_p = cur_p if active_ticker is not None else intrinsic
+                    reason = "Auto Roll (Near Expiry)" if active_ticker is not None else "Auto Roll (Expired)"
+                    self._close_option_locked(btc_price, reason, override_exit_price=exit_p)
+                    new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
+                    if new_call:
+                        self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, "Auto Re-entry (New Expiry)")
+                    self.save_to_firebase()
+                    return
+
                 profit_pct = ((ent_p - cur_p) / ent_p) * 100.0
                 target_pct = float(s["profit_target_pct"])
 
+                # Condition A: Profit Target hit
                 if profit_pct >= target_pct:
                     self._close_option_locked(btc_price, f"{target_pct:.0f}% Profit Booked")
                     new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
@@ -257,6 +293,7 @@ class DeltaCoveredCallBot:
                         self._open_new_option_locked(new_call, int(s["opt_qty"]), btc_price, f"Auto Re-entry ({s['strike_distance_pct']}%)")
                     self.save_to_firebase()
 
+                # Condition B: Spot hit Strike
                 elif btc_price >= opt["strike"]:
                     self._close_option_locked(btc_price, "Spot Hit Strike")
                     new_call = self._select_call(calls, btc_price, s["strike_distance_pct"], s["expiry_dte"])
