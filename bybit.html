@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bybit MS Scalper Demo</title>
+  <title>Bybit Multi-Coin S/R Bot</title>
   <style>
     :root {
       --bg: #0d1117; --card: #161b22; --border: #30363d;
@@ -11,31 +11,29 @@
       --red: #f85149; --blue: #58a6ff; --gold: #d29922;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 12px; max-width: 1020px; margin: 0 auto; }
+    body { background: var(--bg); color: var(--text); padding: 12px; max-width: 1080px; margin: 0 auto; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
     .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; }
+    .coins-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .coin-card { background: var(--card); border: 1px solid var(--border); border-left: 5px solid var(--blue); border-radius: 10px; padding: 12px; }
+    .lot-box { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-top: 8px; font-size: 12px; }
     .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; }
     .running { background: rgba(46,160,67,0.2); color: #3fb950; border: 1px solid var(--green); }
     .stopped { background: rgba(248,81,73,0.2); color: #ff7b72; border: 1px solid var(--red); }
     .info { background: rgba(88,166,255,0.12); color: var(--blue); border: 1px solid var(--border); }
-    .warn-badge { background: rgba(210,153,34,0.18); color: #e3b341; border: 1px solid var(--gold); }
-    button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 12px; font-weight: 600; font-size: 12px; color: #fff; }
-    .btn-green { background: var(--green); }
-    .btn-red { background: var(--red); }
-    .btn-blue { background: #1f6feb; }
-    .btn-gold { background: var(--gold); color: #0d1117; }
-    .btn-gray { background: #30363d; }
+    button { cursor: pointer; border: none; border-radius: 6px; padding: 7px 11px; font-weight: 600; font-size: 12px; color: #fff; }
+    .btn-green { background: var(--green); } .btn-red { background: var(--red); }
+    .btn-blue { background: #1f6feb; } .btn-gold { background: var(--gold); color: #0d1117; }
+    .btn-gray { background: #30363d; } .btn-sm { padding: 4px 8px; font-size: 11px; }
     a.nav-link { color: var(--blue); text-decoration: none; font-size: 12px; font-weight: 600; border: 1px solid var(--border); padding: 5px 10px; border-radius: 6px; }
     h2 { font-size: 13px; color: var(--gold); margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.5px; }
-    .label { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .label { font-size: 11px; color: var(--muted); }
     .val { font-size: 17px; font-weight: 700; }
     .pos { color: #3fb950; } .neg { color: #ff7b72; } .warn { color: #e3b341; }
-    input, select { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 13px; }
+    input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 13px; }
     .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 12px; cursor: pointer; color: var(--text); }
-    .chip.active { border-color: var(--gold); background: rgba(210,153,34,0.15); }
+    .chip { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 11.5px; cursor: pointer; color: var(--text); }
     table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
     th, td { text-align: left; padding: 7px 5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { color: var(--muted); }
@@ -44,15 +42,13 @@
 </head>
 <body>
 
-  <!-- Top Header -->
+  <!-- Header -->
   <div class="card row">
     <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
       <a href="/" class="nav-link">← Delta Bot</a>
       <span id="statusBadge" class="badge stopped">STOPPED</span>
-      <span id="wsBadge" class="badge info">WS: ...</span>
-      <span id="offsetBadge" class="badge info">Offset: 0ms</span>
       <span id="dbBadge" class="badge info">DB: Local</span>
-      <span id="clockTxt" class="label" style="margin-left:4px; color:#e6edf3; font-weight:600;">--:--:--.--- IST</span>
+      <span id="lastUpdate" class="label">Updated: --</span>
     </div>
     <div style="display:flex; flex-wrap:wrap; gap:6px;">
       <button class="btn-green" onclick="apiCall('/api/bybit/start')">Start Bot</button>
@@ -61,89 +57,58 @@
     </div>
   </div>
 
-  <!-- Countdown / Active Trade Alert -->
-  <div id="cdBox" class="card" style="display:none; border-color:var(--gold); text-align:center;">
-    <div class="val warn" id="cdText">Warm-up Countdown: 30s</div>
-  </div>
-
   <!-- Wallet Summary -->
   <div class="card">
-    <h2>Demo Wallet Summary</h2>
+    <h2>Demo Wallet Summary (All 5 Coins Combined)</h2>
     <div class="grid-3">
       <div><div class="label">Starting Balance</div><div class="val" id="wStart">$20,000.00</div></div>
       <div><div class="label">Current Balance</div><div class="val" id="wBal">$20,000.00</div></div>
-      <div><div class="label">Total Net PnL</div><div class="val" id="wNet">$0.0000</div></div>
-      <div><div class="label">Gross PnL</div><div class="val" id="wGross">$0.0000</div></div>
-      <div><div class="label">Total Fees</div><div class="val neg" id="wFees">-$0.0000</div></div>
+      <div><div class="label">Net PnL (Real + Unr)</div><div class="val" id="wNet">$0.00</div></div>
+      <div><div class="label">Realized PnL</div><div class="val" id="wReal">$0.00</div></div>
+      <div><div class="label">Unrealized PnL</div><div class="val" id="wUnr">$0.00</div></div>
+      <div><div class="label">Margin Locked / Avail</div><div class="val warn" style="font-size:14px;" id="wLock">$0 / $20,000</div></div>
+      <div><div class="label">Total Fees</div><div class="val neg" id="wFees">-$0.00</div></div>
       <div><div class="label">Trades (Win / Loss)</div><div class="val" id="wTrades">0 (0 / 0)</div></div>
     </div>
   </div>
 
-  <!-- Selected Coin & Manual Direction -->
+  <!-- Coin Search & Top 10 Volatile -->
   <div class="card">
-    <div class="row" style="margin-bottom:10px;">
-      <h2 style="margin-bottom:0;">Active Coin & Direction</h2>
-      <span id="dirBadge" class="badge warn-badge">LONG</span>
+    <h2>Add Coin Slot (Max 5 Active Coins)</h2>
+    <div style="display:flex; gap:8px; margin-bottom:10px;">
+      <input id="coinSearch" list="symbolList" placeholder="Search USDT coin e.g. SOLUSDT, ETHUSDT, DOGEUSDT..." />
+      <datalist id="symbolList"></datalist>
+      <button class="btn-blue" onclick="addCoinFromSearch()">+ Add Coin</button>
     </div>
-    <div class="grid-2" style="align-items:end;">
-      <div>
-        <div class="label">Selected Coin & Live Price</div>
-        <div class="val" id="selCoinTxt">BTCUSDT — $0.00</div>
-      </div>
-      <div style="display:flex; gap:8px;">
-        <button class="btn-green" style="flex:1;" onclick="setDirection('LONG')">LONG (Buy)</button>
-        <button class="btn-red" style="flex:1;" onclick="setDirection('SHORT')">SHORT (Sell)</button>
-      </div>
-    </div>
-    <div style="margin-top:12px;">
-      <div class="label">Search Any Bybit USDT Perpetual Coin</div>
-      <div style="display:flex; gap:8px;">
-        <input id="coinSearch" list="symbolList" placeholder="Type coin e.g. SOLUSDT, DOGEUSDT, ETHUSDT..." />
-        <datalist id="symbolList"></datalist>
-        <button class="btn-blue" onclick="selectSearchedCoin()">Select</button>
-      </div>
-    </div>
+    <div class="label" style="margin-bottom:5px;">Top 10 Volatile Coins (Click to Add):</div>
+    <div id="topCoinsWrap" class="chip-wrap">Loading...</div>
   </div>
 
-  <!-- Top 10 Volatile Coins -->
-  <div class="card">
-    <h2>Top 10 Volatile Coins (24h %)</h2>
-    <div id="topCoinsWrap" class="chip-wrap">Loading live coins...</div>
-  </div>
+  <!-- Active Color-Coded Coin Boxes -->
+  <div id="coinCardsWrap" class="coins-grid"></div>
 
-  <!-- Strategy Timing & Settings -->
+  <!-- Strategy Settings -->
   <div class="card">
-    <div class="row" style="margin-bottom:10px;">
-      <h2 style="margin-bottom:0;">Timing & Order Settings</h2>
-      <div style="display:flex; gap:6px;">
-        <button class="btn-gray" onclick="setIntervalPreset(5)">5s</button>
-        <button class="btn-gray" onclick="setIntervalPreset(10)">10s</button>
-        <button class="btn-gray" onclick="setIntervalPreset(15)">15s</button>
-      </div>
-    </div>
+    <h2>Lot & Strategy Settings</h2>
     <div class="grid-3">
-      <div><div class="label">Candle Gap (sec)</div><input id="inInterval" type="number" value="5" /></div>
-      <div><div class="label">Start Delay (sec)</div><input id="inDelay" type="number" value="30" /></div>
-      <div><div class="label">Entry Offset (ms)</div><input id="inEntryMs" type="number" value="5" /></div>
-      <div><div class="label">Exit Offset (ms)</div><input id="inExitMs" type="number" value="800" /></div>
-      <div><div class="label">Order Margin ($)</div><input id="inMargin" type="number" step="0.5" value="10" /></div>
-      <div><div class="label">Leverage (x)</div><input id="inLev" type="number" value="10" /></div>
+      <div><div class="label">Per-Lot Size ($)</div><input id="inMargin" type="number" step="1" value="10" /></div>
+      <div><div class="label">Leverage (x)</div><input id="inLev" type="number" step="1" value="1" /></div>
+      <div><div class="label">Max Lots Per Coin</div><input id="inMaxLots" type="number" value="5" /></div>
+      <div><div class="label">Next Lot Min Drop (%)</div><input id="inDrop" type="number" step="0.1" value="0.8" /></div>
+      <div><div class="label">Check Interval (sec)</div><input id="inCheck" type="number" value="6" /></div>
     </div>
-    <div style="margin-top:12px;">
+    <div style="margin-top:10px;">
       <button class="btn-gold" onclick="saveSettings()">Save & Apply Settings</button>
     </div>
   </div>
 
-  <!-- Millisecond Trade History -->
+  <!-- Trade History -->
   <div class="card">
-    <h2>Trade History Log (Exact MS Timing & Net PnL)</h2>
+    <h2>Trade History Log (Per-Lot Independent PnL)</h2>
     <div class="table-wrap">
       <table>
         <thead>
-          <tr>
-            <th>Coin</th><th>Dir</th><th>Entry Time (Offset)</th><th>Exit Time (Offset)</th>
-            <th>Hold</th><th>Entry $</th><th>Exit $</th><th>Gross $</th><th>Fees $</th><th>Net PnL $</th>
-          </tr>
+          <tr><th>Time (IST)</th><th>Coin</th><th>Action</th><th>Lot</th><th>Entry</th><th>Target</th><th>Exit</th><th>Reason</th><th>Net PnL</th></tr>
         </thead>
         <tbody id="histBody"></tbody>
       </table>
@@ -153,51 +118,48 @@
   <script>
     let settingsLoaded = false;
     let symbolsLoaded = false;
-    let currentSettings = {};
 
     async function apiCall(url, method = "POST", body = null) {
       const opts = { method, headers: { "Content-Type": "application/json" } };
       if (body) opts.body = JSON.stringify(body);
-      await fetch(url, opts);
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (data && data.msg && !data.ok) alert(data.msg);
       fetchStatus();
     }
 
+    function addCoinFromSearch() {
+      const sym = document.getElementById("coinSearch").value.trim().toUpperCase();
+      if (sym) {
+        apiCall("/api/bybit/add_coin", "POST", { symbol: sym });
+        document.getElementById("coinSearch").value = "";
+      }
+    }
+
+    function addCoin(sym) { apiCall("/api/bybit/add_coin", "POST", { symbol: sym }); }
+    function removeCoin(sym) {
+      if (confirm(`Remove ${sym} and close its open lots?`)) {
+        apiCall("/api/bybit/remove_coin", "POST", { symbol: sym });
+      }
+    }
+    function manualBuy(sym) { apiCall("/api/bybit/buy_lot", "POST", { symbol: sym }); }
+    function manualCloseLot(sym, id) { apiCall("/api/bybit/close_lot", "POST", { symbol: sym, lot_id: id }); }
+
     function resetDemo() {
-      if (confirm("Reset Bybit demo wallet back to $20,000 and clear history?")) {
+      if (confirm("Reset Bybit demo wallet back to $20,000 and clear all open lots & history?")) {
         apiCall("/api/bybit/reset");
       }
     }
 
-    function setIntervalPreset(sec) {
-      document.getElementById("inInterval").value = sec;
-      saveSettings();
-    }
-
-    function setDirection(dir) {
-      apiCall("/api/bybit/settings", "POST", { ...currentSettings, direction: dir });
-    }
-
-    function selectCoin(sym) {
-      apiCall("/api/bybit/settings", "POST", { ...currentSettings, symbol: sym });
-    }
-
-    function selectSearchedCoin() {
-      const val = document.getElementById("coinSearch").value.trim().toUpperCase();
-      if (val) selectCoin(val);
-    }
-
     function saveSettings() {
-      const payload = {
-        symbol: currentSettings.symbol || "BTCUSDT",
-        direction: currentSettings.direction || "LONG",
-        interval_sec: Number(document.getElementById("inInterval").value),
-        start_delay_sec: Number(document.getElementById("inDelay").value),
-        entry_ms: Number(document.getElementById("inEntryMs").value),
-        exit_ms: Number(document.getElementById("inExitMs").value),
-        margin_usd: Number(document.getElementById("inMargin").value),
+      apiCall("/api/bybit/settings", "POST", {
+        lot_margin_usd: Number(document.getElementById("inMargin").value),
         leverage: Number(document.getElementById("inLev").value),
-      };
-      apiCall("/api/bybit/settings", "POST", payload);
+        max_lots_per_coin: Number(document.getElementById("inMaxLots").value),
+        min_drop_step_pct: Number(document.getElementById("inDrop").value),
+        check_interval_sec: Number(document.getElementById("inCheck").value),
+      });
+      alert("Settings saved!");
     }
 
     function fmtPnl(el, val) {
@@ -210,93 +172,104 @@
       try {
         const res = await fetch("/api/bybit/status");
         const d = await res.json();
-        currentSettings = d.settings || {};
 
         const badge = document.getElementById("statusBadge");
         badge.textContent = d.bot_running ? "RUNNING" : "STOPPED";
         badge.className = "badge " + (d.bot_running ? "running" : "stopped");
-
-        document.getElementById("wsBadge").textContent = d.live.ws_connected ? "WS: LIVE" : "WS: SYNCING";
-        document.getElementById("offsetBadge").textContent = `Offset: ${d.live.clock_offset_ms}ms`;
         document.getElementById("dbBadge").textContent = d.db_synced ? "DB: Synced" : "DB: Local";
-        document.getElementById("clockTxt").textContent = d.live.server_time_ist + " IST";
+        document.getElementById("lastUpdate").textContent = "Updated: " + d.last_update;
 
-        // Countdown
-        const cdBox = document.getElementById("cdBox");
-        if (d.bot_running && d.countdown_left > 0) {
-          cdBox.style.display = "block";
-          document.getElementById("cdText").textContent = `Warm-up Countdown: ${d.countdown_left}s (Preparing WebSocket & Clock Sync)`;
-        } else {
-          cdBox.style.display = "none";
-        }
-
-        // Wallet
-        const startBal = Number(d.starting_balance || 20000);
-        const curBal = Number(d.wallet_balance || startBal);
-        document.getElementById("wStart").textContent = "$" + startBal.toLocaleString(undefined, { minimumFractionDigits: 2 });
+        document.getElementById("wStart").textContent = "$" + Number(d.starting_balance).toLocaleString(undefined, { minimumFractionDigits: 2 });
         const balEl = document.getElementById("wBal");
-        balEl.textContent = "$" + curBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
-        balEl.className = "val " + (curBal >= startBal ? "pos" : "neg");
-        fmtPnl(document.getElementById("wNet"), d.total_realized_pnl);
-        fmtPnl(document.getElementById("wGross"), d.total_gross_pnl);
+        balEl.textContent = "$" + Number(d.current_balance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+        balEl.className = "val " + (d.current_balance >= d.starting_balance ? "pos" : "neg");
+        fmtPnl(document.getElementById("wNet"), d.net_pnl);
+        fmtPnl(document.getElementById("wReal"), d.realized_pnl);
+        fmtPnl(document.getElementById("wUnr"), d.unrealized_pnl);
+        document.getElementById("wLock").textContent = `$${d.total_locked} / $${Number(d.available_balance).toLocaleString()}`;
         document.getElementById("wFees").textContent = "-$" + Number(d.total_fees || 0).toFixed(4);
-        document.getElementById("wTrades").textContent = `${d.total_trades || 0} (${d.wins || 0} / ${d.losses || 0})`;
+        document.getElementById("wTrades").textContent = `${d.total_trades} (${d.wins} / ${d.losses})`;
 
-        // Active coin
-        document.getElementById("selCoinTxt").textContent = `${d.live.selected_symbol} — $${Number(d.live.selected_price || 0).toLocaleString()}`;
-        const dirBadge = document.getElementById("dirBadge");
-        dirBadge.textContent = d.settings.direction;
-        dirBadge.className = "badge " + (d.settings.direction === "LONG" ? "running" : "stopped");
-
-        // Populate inputs once
         if (!settingsLoaded) {
-          document.getElementById("inInterval").value = d.settings.interval_sec;
-          document.getElementById("inDelay").value = d.settings.start_delay_sec;
-          document.getElementById("inEntryMs").value = d.settings.entry_ms;
-          document.getElementById("inExitMs").value = d.settings.exit_ms;
-          document.getElementById("inMargin").value = d.settings.margin_usd;
+          document.getElementById("inMargin").value = d.settings.lot_margin_usd;
           document.getElementById("inLev").value = d.settings.leverage;
+          document.getElementById("inMaxLots").value = d.settings.max_lots_per_coin;
+          document.getElementById("inDrop").value = d.settings.min_drop_step_pct;
+          document.getElementById("inCheck").value = d.settings.check_interval_sec;
           settingsLoaded = true;
         }
 
-        // Populate search datalist once
-        if (!symbolsLoaded && (d.live.all_symbols || []).length > 0) {
-          document.getElementById("symbolList").innerHTML = d.live.all_symbols
-            .map(s => `<option value="${s}"></option>`).join("");
+        if (!symbolsLoaded && (d.all_symbols || []).length > 0) {
+          document.getElementById("symbolList").innerHTML = d.all_symbols.map(s => `<option value="${s}"></option>`).join("");
           symbolsLoaded = true;
         }
 
-        // Top 10 volatile coins
-        const wrap = document.getElementById("topCoinsWrap");
-        wrap.innerHTML = (d.live.top_volatile || []).map(c => {
-          const activeCls = c.symbol === d.settings.symbol ? "chip active" : "chip";
+        document.getElementById("topCoinsWrap").innerHTML = (d.top_volatile || []).map(c => {
           const clr = c.change_24h_pct >= 0 ? "pos" : "neg";
-          return `<button class="${activeCls}" onclick="selectCoin('${c.symbol}')">
+          return `<button class="chip" onclick="addCoin('${c.symbol}')">
             <b>${c.symbol}</b> <span class="${clr}">${c.change_24h_pct >= 0 ? '+' : ''}${c.change_24h_pct}%</span>
           </button>`;
         }).join("");
 
+        // Color-coded Coin Cards
+        const cardsWrap = document.getElementById("coinCardsWrap");
+        cardsWrap.innerHTML = (d.coin_cards || []).map(c => {
+          const sr = c.sr || {};
+          const totCls = c.coin_total_pnl >= 0 ? "pos" : "neg";
+          const lotsHtml = (c.lots || []).length === 0
+            ? `<div class="label" style="margin-top:8px;">No open lots yet. Waiting for Support...</div>`
+            : c.lots.map(l => {
+                const lCls = l.unrealized_pnl >= 0 ? "pos" : "neg";
+                return `<div class="lot-box">
+                  <div class="row">
+                    <b>${l.id} | $${l.margin} (${l.leverage}x)</b>
+                    <button class="btn-red btn-sm" onclick="manualCloseLot('${c.symbol}','${l.id}')">Close</button>
+                  </div>
+                  <div style="margin-top:4px; color:#8b949e;">
+                    Entry: <b style="color:#e6edf3;">$${l.entry_price}</b> → Target Res: <b style="color:#3fb950;">$${l.target_price}</b> (${l.distance_to_tp_pct}% left)
+                  </div>
+                  <div style="margin-top:2px;">
+                    Est. TP Profit: <span class="pos">+$${l.est_profit}</span> | Live PnL: <b class="${lCls}">${l.unrealized_pnl >= 0 ? '+' : ''}$${l.unrealized_pnl}</b>
+                  </div>
+                </div>`;
+              }).join("");
+
+          return `<div class="coin-card" style="border-left-color:${c.color};">
+            <div class="row" style="margin-bottom:6px;">
+              <div>
+                <b style="font-size:16px; color:${c.color};">${c.symbol}</b>
+                <span style="margin-left:8px; font-weight:700;">$${c.live_price}</span>
+              </div>
+              <div style="display:flex; gap:5px;">
+                <button class="btn-green btn-sm" onclick="manualBuy('${c.symbol}')">+ Buy Lot</button>
+                <button class="btn-gray btn-sm" onclick="removeCoin('${c.symbol}')">✕</button>
+              </div>
+            </div>
+            <div class="label" style="margin-bottom:6px;">
+              Support: <b class="warn">$${sr.support || '--'}</b> | Next Sup: <b>$${sr.next_support || '--'}</b> | Resistance: <b class="pos">$${sr.resistance || '--'}</b> | RSI(1h): <b>${sr.rsi_1h || '--'}</b>
+            </div>
+            <div class="label">
+              Coin PnL: <b class="${totCls}">${c.coin_total_pnl >= 0 ? '+' : ''}$${c.coin_total_pnl}</b>
+              (Real: ${c.coin_realized_pnl >= 0 ? '+' : ''}$${c.coin_realized_pnl} | Unr: ${c.coin_unrealized_pnl >= 0 ? '+' : ''}$${c.coin_unrealized_pnl}) | Lots: ${c.lots.length}/${d.settings.max_lots_per_coin}
+            </div>
+            ${lotsHtml}
+          </div>`;
+        }).join("");
+
         // History
         document.getElementById("histBody").innerHTML = (d.history || []).map(h => {
-          const pCls = h.net_pnl >= 0 ? "pos" : "neg";
+          const pCls = (h.pnl !== "-" && Number(h.pnl) >= 0) ? "pos" : (h.pnl === "-" ? "" : "neg");
           return `<tr>
-            <td><b>${h.symbol}</b></td>
-            <td class="${h.direction === 'LONG' ? 'pos' : 'neg'}">${h.direction}</td>
-            <td>${h.entry_time} <span class="label">(${h.entry_offset})</span></td>
-            <td>${h.exit_time} <span class="label">(${h.exit_offset})</span></td>
-            <td>${h.hold_ms}ms</td>
-            <td>${h.entry_price}</td>
-            <td>${h.exit_price}</td>
-            <td>${h.gross_pnl >= 0 ? '+' : ''}${h.gross_pnl}</td>
-            <td class="neg">-${h.fees}</td>
-            <td class="${pCls}"><b>${h.net_pnl >= 0 ? '+' : ''}${h.net_pnl}</b></td>
+            <td>${h.time}</td><td><b>${h.symbol}</b></td><td>${h.action}</td><td>${h.lot_id}</td>
+            <td>${h.entry}</td><td>${h.target}</td><td>${h.exit}</td><td>${h.reason}</td>
+            <td class="${pCls}"><b>${h.pnl !== "-" ? (Number(h.pnl) >= 0 ? "+" : "") + "$" + h.pnl : "-"}</b></td>
           </tr>`;
         }).join("");
       } catch (e) {}
     }
 
     fetchStatus();
-    setInterval(fetchStatus, 1000);
+    setInterval(fetchStatus, 3000);
   </script>
 </body>
 </html>
