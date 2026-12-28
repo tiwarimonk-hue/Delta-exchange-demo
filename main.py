@@ -8,9 +8,9 @@ from pydantic import BaseModel
 
 from ws_feeds import (
     MarketCache,
-    load_or_refresh_tradable_symbols,
-    sync_server_times_once,
-    run_binance_ws,
+    load_or_refresh_bybit_symbols,
+    sync_bybit_time_once,
+    run_hyperliquid_feed,
     run_bybit_ws,
 )
 from paper_engine import PaperEngine
@@ -24,10 +24,10 @@ engine = PaperEngine(cache)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await engine.init_from_storage()
-    await load_or_refresh_tradable_symbols(cache)
-    await sync_server_times_once(cache)
+    await load_or_refresh_bybit_symbols(cache)
+    await sync_bybit_time_once(cache)
     tasks = [
-        asyncio.create_task(run_binance_ws(cache)),
+        asyncio.create_task(run_hyperliquid_feed(cache)),
         asyncio.create_task(run_bybit_ws(cache)),
         asyncio.create_task(engine.loop()),
     ]
@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
         t.cancel()
 
 
-app = FastAPI(title="Binance-Bybit Funding Scalper", lifespan=lifespan)
+app = FastAPI(title="Hyperliquid-Bybit Funding Scalper", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
@@ -67,14 +67,12 @@ async def get_state():
         "wallet_balance": round(engine.wallet_balance, 4),
         "settings": engine.settings,
         "status": {
-            "binance": cache.binance_guard.status_dict(),
+            "hyperliquid": cache.hl_guard.status_dict(),
             "bybit": cache.bybit_guard.status_dict(),
-            "binance_symbols": len(cache.binance),
+            "hl_symbols": len(cache.hyperliquid),
             "bybit_symbols": len(cache.bybit),
-            "binance_tradable": len(cache.binance_tradable),
-            "bybit_tradable": len(cache.bybit_tradable),
         },
-        "top_binance": cache.get_top_exchange_coins("Binance", 10),
+        "top_hl": cache.get_top_exchange_coins("Hyperliquid", 10),
         "top_bybit": cache.get_top_exchange_coins("Bybit", 10),
         "same_ts_opps": opps["same_ts"][:20],
         "diff_tf_opps": opps["diff_tf"][:20],
@@ -95,7 +93,7 @@ async def manual_enter(body: ManualEntry):
     sym = body.symbol.upper().strip()
     row = cache.find_opportunity(sym)
     if not row:
-        return {"ok": False, "message": f"{sym} लाइव ट्रेडेबल डेटा में नहीं मिला।"}
+        return {"ok": False, "message": f"{sym} लाइव डेटा में नहीं मिला।"}
     ok, msg = engine.open_position(row, mode="MANUAL")
     if ok:
         await engine.persist()
