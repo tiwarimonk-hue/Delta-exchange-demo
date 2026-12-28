@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Funding Scalper Paper Bot</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background:#0d1117; color:#e6edf3; margin:0; padding:12px; }
+    h1, h2 { margin:6px 0 10px; font-size:18px; }
+    .card { background:#161b22; border:1px solid #30363d; border-radius:10px; padding:12px; margin-bottom:12px; }
+    .green-card { background:#102318; border:1px solid #2ea043; border-radius:10px; padding:12px; margin-bottom:12px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(145px,1fr)); gap:8px; }
+    .stat { background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:10px; }
+    .green { color:#3fb950; font-weight:700; }
+    .red { color:#f85149; font-weight:700; }
+    .muted { color:#8b949e; font-size:12px; }
+    .badge { display:inline-block; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; }
+    .b-same { background:#1f6feb; color:#fff; }
+    .b-diff { background:#238636; color:#fff; }
+    input, button { padding:8px; border-radius:6px; border:1px solid #30363d; background:#0d1117; color:#fff; width:100%; box-sizing:border-box; }
+    button { background:#238636; border:none; font-weight:600; cursor:pointer; }
+    button.red-btn { background:#da3633; }
+    button.sec-btn { background:#1f6feb; }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th, td { border-bottom:1px solid #30363d; padding:6px; text-align:left; white-space:nowrap; }
+  </style>
+</head>
+<body>
+  <h1>Binance × Bybit Funding Scalper</h1>
+
+  <div class="card grid">
+    <div class="stat"><div class="muted">Wallet Balance</div><div id="wallet">$20,000.00</div></div>
+    <div class="stat"><div class="muted">Binance WS</div><div id="bnStatus">...</div></div>
+    <div class="stat"><div class="muted">Bybit WS</div><div id="byStatus">...</div></div>
+    <div class="stat"><div class="muted">Auto (Same / Diff)</div><div id="autoBadge">...</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Settings & Manual Control</h2>
+    <div class="grid">
+      <div><label class="muted">Margin/Leg ($)</label><input id="margin" type="number" step="10" /></div>
+      <div><label class="muted">Leverage (x)</label><input id="leverage" type="number" min="1" max="50" /></div>
+      <div><label class="muted">Min Spread/Rate (%)</label><input id="minSpread" type="number" step="0.05" /></div>
+      <div><label class="muted">Entry Offset T- (ms)</label><input id="entryMs" type="number" step="100" /></div>
+      <div><label class="muted">Exit Offset T+ (ms)</label><input id="exitMs" type="number" step="100" /></div>
+      <div><label class="muted">Max Active Trades</label><input id="maxTrades" type="number" min="1" max="10" /></div>
+    </div>
+    <div class="grid" style="margin-top:8px;">
+      <button onclick="saveSettings()">Save Settings</button>
+      <button class="sec-btn" onclick="toggleAuto('same')">Toggle Same-TS Auto</button>
+      <button onclick="toggleAuto('diff')">Toggle Diff-TF Auto</button>
+      <button class="red-btn" onclick="resetWallet()">Reset $20,000</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Active Positions</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>Type</th><th>Legs</th><th>Spread</th><th>Entry→Live Gap</th><th>Exp Funding</th><th>Price PnL</th><th>Action</th></tr></thead>
+        <tbody id="activeBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Top 10 Binance Funding Coins (Tradable Only)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>Funding %</th><th>Mark Price</th><th>Direction</th><th>Next Settlement</th></tr></thead>
+        <tbody id="topBnBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Top 10 Bybit Funding Coins (Tradable Only)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>Funding %</th><th>Mark Price</th><th>Direction</th><th>Next Settlement</th></tr></thead>
+        <tbody id="topByBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Box 1: Same Timestamp Opportunities</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>Binance %</th><th>Bybit %</th><th>Spread %</th><th>Price Gap %</th><th>Long / Short</th><th>Manual</th></tr></thead>
+        <tbody id="sameBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="green-card">
+    <h2>Box 2: Different Timeframe Opportunities (1h vs 4h)</h2>
+    <div class="muted" style="margin-bottom:6px;">जिस एक्सचेंज का सेटलमेंट पहले होगा, केवल उसी की फंडिंग टारगेट होगी।</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>First Due</th><th>Target Rate %</th><th>Countdown</th><th>Price Gap %</th><th>Long / Short</th><th>Manual</th></tr></thead>
+        <tbody id="diffBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Closed Trade History & Full PnL Breakdown</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Symbol</th><th>Entry (IST)</th><th>Exit (IST)</th><th>Entry→Exit Gap</th><th>Funding Got/Paid</th><th>Price Gap PnL</th><th>Fees</th><th>Net PnL</th></tr></thead>
+        <tbody id="closedBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+let autoSame = true;
+let autoDiff = false;
+let settingsLoaded = false;
+const pnlClass = v => (Number(v) >= 0 ? 'green' : 'red');
+const fmtCd = s => {
+  s = Math.max(0, Number(s) || 0);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return `${h}h ${m}m ${sec}s`;
+};
+
+async function loadState() {
+  try {
+    const res = await fetch('/api/state');
+    const d = await res.json();
+    document.getElementById('wallet').textContent = '$' + Number(d.wallet_balance).toFixed(2);
+    const bn = d.status.binance, by = d.status.bybit;
+    document.getElementById('bnStatus').innerHTML = bn.ws_connected
+      ? `<span class="green">ON (${d.status.binance_symbols})</span>` + (bn.paused ? ` <span class="red">REST ${bn.pause_seconds_left}s</span>` : '')
+      : `<span class="red">Reconnecting...</span>`;
+    document.getElementById('byStatus').innerHTML = by.ws_connected
+      ? `<span class="green">ON (${d.status.bybit_symbols})</span>` + (by.paused ? ` <span class="red">REST ${by.pause_seconds_left}s</span>` : '')
+      : `<span class="red">Reconnecting...</span>`;
+
+    autoSame = !!d.settings.auto_mode;
+    autoDiff = !!d.settings.auto_diff_tf;
+    document.getElementById('autoBadge').innerHTML =
+      `<span class="${autoSame ? 'green' : 'red'}">S:${autoSame ? 'ON' : 'OFF'}</span> | <span class="${autoDiff ? 'green' : 'red'}">D:${autoDiff ? 'ON' : 'OFF'}</span>`;
+
+    if (!settingsLoaded) {
+      document.getElementById('margin').value = d.settings.margin_per_leg;
+      document.getElementById('leverage').value = d.settings.leverage;
+      document.getElementById('minSpread').value = d.settings.min_spread_pct;
+      document.getElementById('entryMs').value = d.settings.entry_offset_ms;
+      document.getElementById('exitMs').value = d.settings.exit_offset_ms;
+      document.getElementById('maxTrades').value = d.settings.max_concurrent_trades;
+      settingsLoaded = true;
+    }
+
+    document.getElementById('activeBody').innerHTML = d.active_positions.map(p => `
+      <tr>
+        <td><b>${p.symbol}</b> (${p.mode})</td>
+        <td><span class="badge ${p.tf_type === 'DIFF_TF' ? 'b-diff' : 'b-same'}">${p.tf_type}</span></td>
+        <td>L:${p.long_ex} / S:${p.short_ex}</td>
+        <td>${p.spread_pct}%</td>
+        <td>${p.entry_gap_pct}% → ${p.current_gap_pct}%</td>
+        <td class="${pnlClass(p.expected_funding_pnl)}">$${p.expected_funding_pnl.toFixed(4)}</td>
+        <td class="${pnlClass(p.unrealized_price_pnl)}">$${p.unrealized_price_pnl.toFixed(4)}</td>
+        <td><button class="red-btn" onclick="manualClose('${p.symbol}')">Close</button></td>
+      </tr>`).join('') || '<tr><td colspan="8" class="muted">कोई एक्टिव पोजीशन नहीं है</td></tr>';
+
+    document.getElementById('topBnBody').innerHTML = d.top_binance.map(c => `
+      <tr>
+        <td><b>${c.symbol}</b></td>
+        <td class="${c.funding_rate_pct < 0 ? 'green' : 'red'}">${c.funding_rate_pct}%</td>
+        <td>$${c.mark_price}</td>
+        <td>${c.side}</td>
+        <td>${fmtCd(c.seconds_left)}</td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">लोड हो रहा है...</td></tr>';
+
+    document.getElementById('topByBody').innerHTML = d.top_bybit.map(c => `
+      <tr>
+        <td><b>${c.symbol}</b></td>
+        <td class="${c.funding_rate_pct < 0 ? 'green' : 'red'}">${c.funding_rate_pct}%</td>
+        <td>$${c.mark_price}</td>
+        <td>${c.side}</td>
+        <td>${fmtCd(c.seconds_left)}</td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">लोड हो रहा है...</td></tr>';
+
+    document.getElementById('sameBody').innerHTML = d.same_ts_opps.map(r => `
+      <tr>
+        <td><b>${r.symbol}</b></td>
+        <td>${r.binance_funding_pct}%</td>
+        <td>${r.bybit_funding_pct}%</td>
+        <td class="${r.spread_pct >= d.settings.min_spread_pct ? 'green' : ''}">${r.spread_pct}%</td>
+        <td>${r.price_gap_pct}%</td>
+        <td>L:${r.long_ex} / S:${r.short_ex}</td>
+        <td><button onclick="manualEnter('${r.symbol}')">Enter</button></td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">कोई कॉमन Same-Timestamp कॉइन नहीं मिला</td></tr>';
+
+    document.getElementById('diffBody').innerHTML = d.diff_tf_opps.map(r => `
+      <tr>
+        <td><b>${r.symbol}</b></td>
+        <td><b>${r.target_exchange}</b></td>
+        <td class="${r.target_rate_pct < 0 ? 'green' : 'red'}">${r.target_rate_pct}%</td>
+        <td>${fmtCd(r.seconds_left)}</td>
+        <td>${r.price_gap_pct}%</td>
+        <td>L:${r.long_ex} / S:${r.short_ex}</td>
+        <td><button onclick="manualEnter('${r.symbol}')">Enter</button></td>
+      </tr>`).join('') || '<tr><td colspan="7" class="muted">कोई Different-Timeframe कॉइन नहीं मिला</td></tr>';
+
+    document.getElementById('closedBody').innerHTML = d.closed_trades.map(t => `
+      <tr>
+        <td><b>${t.symbol}</b> <span class="badge ${t.tf_type === 'DIFF_TF' ? 'b-diff' : 'b-same'}">${t.tf_type}</span><div class="muted">${t.reason}</div></td>
+        <td>${t.entry_time_ist}</td>
+        <td>${t.exit_time_ist}</td>
+        <td>${t.entry_gap_pct}% → ${t.exit_gap_pct}%</td>
+        <td class="${pnlClass(t.net_funding_pnl)}">$${t.net_funding_pnl.toFixed(4)}</td>
+        <td class="${pnlClass(t.price_gap_pnl)}">$${t.price_gap_pnl.toFixed(4)}</td>
+        <td class="red">-$${t.total_fees.toFixed(4)}</td>
+        <td class="${pnlClass(t.net_pnl)}">$${t.net_pnl.toFixed(4)}</td>
+      </tr>`).join('') || '<tr><td colspan="8" class="muted">अभी तक कोई क्लोज़ ट्रेड नहीं</td></tr>';
+  } catch (e) {}
+}
+
+async function saveSettings(newSame = autoSame, newDiff = autoDiff) {
+  await fetch('/api/settings', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      margin_per_leg: Number(document.getElementById('margin').value),
+      leverage: Number(document.getElementById('leverage').value),
+      min_spread_pct: Number(document.getElementById('minSpread').value),
+      entry_offset_ms: Number(document.getElementById('entryMs').value),
+      exit_offset_ms: Number(document.getElementById('exitMs').value),
+      max_concurrent_trades: Number(document.getElementById('maxTrades').value),
+      auto_mode: newSame,
+      auto_diff_tf: newDiff
+    })
+  });
+  loadState();
+}
+function toggleAuto(kind) {
+  if (kind === 'same') saveSettings(!autoSame, autoDiff);
+  else saveSettings(autoSame, !autoDiff);
+}
+async function manualEnter(symbol) {
+  const r = await fetch('/api/manual/enter', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({symbol}) });
+  const j = await r.json(); alert(j.message); loadState();
+}
+async function manualClose(symbol) {
+  const r = await fetch('/api/manual/close/' + symbol, { method:'POST' });
+  const j = await r.json(); alert(j.message); loadState();
+}
+async function resetWallet() {
+  if (!confirm('क्या आप वॉलेट को $20,000 पर रीसेट करना चाहते हैं?')) return;
+  await fetch('/api/reset', { method:'POST' });
+  loadState();
+}
+loadState();
+setInterval(loadState, 2000);
+</script>
+</body>
+</html>
