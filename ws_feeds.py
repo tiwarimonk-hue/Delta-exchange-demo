@@ -21,8 +21,8 @@ def next_hour_ms(now_ms: int | None = None) -> int:
 
 class MarketCache:
     def __init__(self):
-        self.hyperliquid: dict[str, dict] = {}   # key = "BTCUSDT" जैसा normalized नाम
-        self.bybit: dict[str, dict] = {}         # key = "BTCUSDT"
+        self.hyperliquid: dict[str, dict] = {}
+        self.bybit: dict[str, dict] = {}
         self.bybit_tradable: set[str] = set()
         self.hl_guard = ExchangeRateGuard("Hyperliquid")
         self.bybit_guard = ExchangeRateGuard("Bybit")
@@ -81,7 +81,6 @@ class MarketCache:
             price_gap_pct = ((by_p - hl_p) / hl_p) * 100.0
 
             if by_next > 0 and abs(hl_next - by_next) <= 5000:
-                # Same Timestamp: दोनों ठीक इसी घंटे एक साथ सेटल होंगे
                 spread = abs(hl_f - by_f)
                 if by_f < hl_f:
                     long_ex, short_ex = "Bybit", "Hyperliquid"
@@ -109,7 +108,6 @@ class MarketCache:
                     "seconds_left": max(0, (target_ms - now_ms) // 1000),
                 })
             elif by_next > 0:
-                # Different Timeframe (Hyperliquid 1h vs Bybit 2h/4h/8h)
                 if hl_next < by_next:
                     target_ex, target_rate, target_ms = "Hyperliquid", hl_f, hl_next
                     hedge_ex = "Bybit"
@@ -212,18 +210,18 @@ async def sync_bybit_time_once(cache: MarketCache):
 
 
 async def run_hyperliquid_feed(cache: MarketCache):
-    """एक ही पब्लिक POST कॉल (metaAndAssetCtxs) से सभी लाइव कॉइन्स का Mark/Oracle Price और Hourly Funding Rate।"""
+    """Smart polling: सामान्य समय में हर 12 सेकंड, सेटलमेंट से आखिरी 15 सेकंड में हर 4 सेकंड।"""
     guard = cache.hl_guard
     async with aiohttp.ClientSession() as session:
         while True:
             if guard.is_paused():
-                await asyncio.sleep(2)
+                await asyncio.sleep(5)
                 continue
             try:
                 async with session.post(
                     HYPERLIQUID_INFO_URL,
                     json={"type": "metaAndAssetCtxs"},
-                    timeout=aiohttp.ClientTimeout(total=8),
+                    timeout=aiohttp.ClientTimeout(total=10),
                 ) as resp:
                     guard.register_http_status(resp.status, resp.headers.get("Retry-After", ""))
                     if resp.status == 200:
@@ -250,14 +248,19 @@ async def run_hyperliquid_feed(cache: MarketCache):
                                     "next_funding_ms": t_next,
                                 }
                             guard.mark_connected()
+                            guard.register_http_success()
                             guard.last_msg_ts = time.time()
-                    else:
+                    elif resp.status not in (418, 429):
                         guard.mark_disconnected(f"HTTP {resp.status}")
             except Exception as e:
                 guard.mark_disconnected(str(e))
                 logger.warning(f"Hyperliquid feed error: {e}")
 
-            await asyncio.sleep(2.0)
+            # सेटलमेंट (:00 UTC) के करीब होने पर थोड़ा तेज़ अपडेट, बाकी समय शांत
+            now_ms = int(time.time() * 1000)
+            sec_to_settle = max(0, (next_hour_ms(now_ms) - now_ms) // 1000)
+            sleep_sec = 4.0 if sec_to_settle <= 15 else 12.0
+            await asyncio.sleep(sleep_sec)
 
 
 async def run_bybit_ws(cache: MarketCache):
