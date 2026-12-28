@@ -68,11 +68,14 @@ class PaperEngine:
         await self.persist()
 
     def _now_ms(self) -> int:
-        avg_offset = (self.cache.binance_time_offset_ms + self.cache.bybit_time_offset_ms) // 2
-        return int(time.time() * 1000) + avg_offset
+        return int(time.time() * 1000) + self.cache.bybit_time_offset_ms
 
     def _get_fee_pct(self, ex: str) -> float:
-        return float(self.settings["binance_taker_fee_pct"] if ex == "Binance" else self.settings["bybit_taker_fee_pct"])
+        return float(
+            self.settings["hyperliquid_taker_fee_pct"]
+            if ex == "Hyperliquid"
+            else self.settings["bybit_taker_fee_pct"]
+        )
 
     def open_position(self, row: dict, mode: str = "AUTO") -> tuple[bool, str]:
         sym = row["symbol"]
@@ -90,11 +93,11 @@ class PaperEngine:
         now_ms = self._now_ms()
         long_ex = row["long_ex"]
         short_ex = row["short_ex"]
-        long_entry = row["bybit_price"] if long_ex == "Bybit" else row["binance_price"]
-        short_entry = row["binance_price"] if long_ex == "Bybit" else row["bybit_price"]
+        long_entry = row["bybit_price"] if long_ex == "Bybit" else row["hl_price"]
+        short_entry = row["hl_price"] if long_ex == "Bybit" else row["bybit_price"]
 
         entry_fee = notional * (self._get_fee_pct(long_ex) + self._get_fee_pct(short_ex)) / 100.0
-        entry_gap_pct = ((row["bybit_price"] - row["binance_price"]) / row["binance_price"]) * 100.0
+        entry_gap_pct = ((row["bybit_price"] - row["hl_price"]) / row["hl_price"]) * 100.0
 
         self.active_positions[sym] = {
             "id": str(uuid.uuid4())[:8],
@@ -106,6 +109,7 @@ class PaperEngine:
             "short_ex": short_ex,
             "long_entry": long_entry,
             "short_entry": short_entry,
+            "hl_oracle_entry": row.get("hl_oracle", row["hl_price"]),
             "long_rate_pct": row["long_rate_pct"],
             "short_rate_pct": row["short_rate_pct"],
             "spread_pct": row["spread_pct"],
@@ -126,26 +130,35 @@ class PaperEngine:
         if not pos:
             return False, f"{sym} एक्टिव पोजीशन में नहीं है।"
 
-        bn_p = self.cache.binance.get(sym, {}).get("mark_price", 0.0)
-        by_p = self.cache.bybit.get(sym, {}).get("mark_price", 0.0)
-        if bn_p <= 0 or by_p <= 0:
+        hl = self.cache.hyperliquid.get(sym, {})
+        by = self.cache.bybit.get(sym, {})
+        hl_p = hl.get("mark_price", 0.0)
+        hl_oracle = hl.get("oracle_price", hl_p)
+        by_p = by.get("mark_price", 0.0)
+        if hl_p <= 0 or by_p <= 0:
             self.active_positions[sym] = pos
             return False, "लाइव प्राइस उपलब्ध नहीं है।"
 
         now_ms = self._now_ms()
         long_ex = pos["long_ex"]
         short_ex = pos["short_ex"]
-        long_exit = by_p if long_ex == "Bybit" else bn_p
-        short_exit = bn_p if long_ex == "Bybit" else by_p
+        long_exit = by_p if long_ex == "Bybit" else hl_p
+        short_exit = hl_p if long_ex == "Bybit" else by_p
         notional = pos["notional_per_leg"]
 
         long_price_pnl = notional * ((long_exit - pos["long_entry"]) / pos["long_entry"])
         short_price_pnl = notional * ((pos["short_entry"] - short_exit) / pos["short_entry"])
         price_gap_pnl = long_price_pnl + short_price_pnl
 
-        # DIFF_TF में केवल पहले सेटल होने वाले एक्सचेंज की फंडिंग (दूसरे की दर 0.0 सेट है)
-        funding_long_pnl = notional * (-pos["long_rate_pct"] / 100.0)
-        funding_short_pnl = notional * (pos["short_rate_pct"] / 100.0)
+        # Hyperliquid फंडिंग Oracle प्राइस पर कैलकुलेट होती है
+        hl_qty = notional / pos["hl_oracle_entry"] if pos.get("hl_oracle_entry", 0) > 0 else 0
+        hl_funding_notional = hl_qty * hl_oracle if hl_qty > 0 else notional
+
+        long_fund_notional = hl_funding_notional if long_ex == "Hyperliquid" else notional
+        short_fund_notional = hl_funding_notional if short_ex == "Hyperliquid" else notional
+
+        funding_long_pnl = long_fund_notional * (-pos["long_rate_pct"] / 100.0)
+        funding_short_pnl = short_fund_notional * (pos["short_rate_pct"] / 100.0)
         net_funding_pnl = funding_long_pnl + funding_short_pnl
 
         exit_fee = notional * (self._get_fee_pct(long_ex) + self._get_fee_pct(short_ex)) / 100.0
@@ -153,7 +166,7 @@ class PaperEngine:
 
         net_pnl = net_funding_pnl + price_gap_pnl - total_fees
         self.wallet_balance += net_pnl
-        exit_gap_pct = ((by_p - bn_p) / bn_p) * 100.0
+        exit_gap_pct = ((by_p - hl_p) / hl_p) * 100.0
 
         trade = {
             **pos,
@@ -179,15 +192,15 @@ class PaperEngine:
     def live_positions_view(self) -> list[dict]:
         out = []
         for sym, pos in self.active_positions.items():
-            bn_p = self.cache.binance.get(sym, {}).get("mark_price", 0.0)
+            hl_p = self.cache.hyperliquid.get(sym, {}).get("mark_price", 0.0)
             by_p = self.cache.bybit.get(sym, {}).get("mark_price", 0.0)
-            if bn_p > 0 and by_p > 0:
-                long_cur = by_p if pos["long_ex"] == "Bybit" else bn_p
-                short_cur = bn_p if pos["long_ex"] == "Bybit" else by_p
+            if hl_p > 0 and by_p > 0:
+                long_cur = by_p if pos["long_ex"] == "Bybit" else hl_p
+                short_cur = hl_p if pos["long_ex"] == "Bybit" else by_p
                 notional = pos["notional_per_leg"]
                 price_pnl = notional * ((long_cur - pos["long_entry"]) / pos["long_entry"]) + notional * ((pos["short_entry"] - short_cur) / pos["short_entry"])
                 est_funding = notional * ((-pos["long_rate_pct"] + pos["short_rate_pct"]) / 100.0)
-                cur_gap_pct = ((by_p - bn_p) / bn_p) * 100.0
+                cur_gap_pct = ((by_p - hl_p) / hl_p) * 100.0
             else:
                 price_pnl = 0.0
                 est_funding = 0.0
@@ -216,12 +229,12 @@ class PaperEngine:
                         self.close_position(sym, reason=f"AUTO_EXIT_{pos.get('tf_type', 'SAME_TS')}")
 
             # 2) ऑटो एंट्री: T - entry_offset_ms
-            if self.settings.get("auto_mode", True) or self.settings.get("auto_diff_tf", False):
+            if self.settings.get("auto_mode", True) or self.settings.get("auto_diff_tf", True):
                 opps = self.cache.get_opportunities()
                 candidates = []
                 if self.settings.get("auto_mode", True):
                     candidates.extend(opps["same_ts"])
-                if self.settings.get("auto_diff_tf", False):
+                if self.settings.get("auto_diff_tf", True):
                     candidates.extend(opps["diff_tf"])
 
                 for row in candidates:
