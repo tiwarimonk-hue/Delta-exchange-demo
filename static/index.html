@@ -33,6 +33,7 @@
     <div class="stat"><div class="muted">Wallet Balance</div><div id="wallet">$20,000.00</div></div>
     <div class="stat"><div class="muted">Hyperliquid Feed</div><div id="hlStatus">...</div></div>
     <div class="stat"><div class="muted">Bybit WS</div><div id="byStatus">...</div></div>
+    <div class="stat"><div class="muted">Firebase DB</div><div id="fbStatus">...</div></div>
     <div class="stat"><div class="muted">Auto (Same / Diff)</div><div id="autoBadge">...</div></div>
   </div>
 
@@ -155,13 +156,24 @@ async function loadState() {
     const res = await fetch('/api/state');
     const d = await res.json();
     document.getElementById('wallet').textContent = '$' + Number(d.wallet_balance).toFixed(2);
-    const hl = d.status.hyperliquid, by = d.status.bybit;
+    const hl = d.status.hyperliquid, by = d.status.bybit, fb = d.status.firebase;
     document.getElementById('hlStatus').innerHTML = hl.connected
       ? `<span class="green">ON (${d.status.hl_symbols})</span>`
       : `<span class="red">Reconnecting...</span>`;
     document.getElementById('byStatus').innerHTML = by.connected
       ? `<span class="green">ON (${d.status.bybit_symbols})</span>`
       : `<span class="red">Reconnecting...</span>`;
+
+    if (fb) {
+      if (!fb.configured) {
+        document.getElementById('fbStatus').innerHTML = `<span class="red">NOT SET</span><div class="muted">Env missing</div>`;
+      } else if (fb.connected) {
+        const sub = fb.last_save_ist ? `Saved: ${fb.last_save_ist}` : (fb.last_load_ist ? `Loaded: ${fb.last_load_ist}` : fb.node);
+        document.getElementById('fbStatus').innerHTML = `<span class="green">CONNECTED</span><div class="muted">${sub}</div>`;
+      } else {
+        document.getElementById('fbStatus').innerHTML = `<span class="red">ERROR</span><div class="muted">${fb.last_error || 'Check Rules/URL'}</div>`;
+      }
+    }
 
     autoSame = !!d.settings.auto_mode;
     autoDiff = !!d.settings.auto_diff_tf;
