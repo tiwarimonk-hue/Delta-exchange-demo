@@ -95,11 +95,23 @@
   </div>
 
   <div class="green-card">
-    <h2>Box 2: Different Timeframe Opportunities (HL 1h vs Bybit 2h/4h/8h)</h2>
+    <h2>Box 2: Top 10 Different Timeframe Opportunities (HL 1h vs Bybit 2h/4h/8h)</h2>
     <div class="muted" style="margin-bottom:6px;">जिस एक्सचेंज का सेटलमेंट पहले होगा, केवल उसी की फंडिंग टारगेट होगी।</div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Symbol</th><th>First Due</th><th>Target Rate %</th><th>Countdown</th><th>Price Gap %</th><th>Long / Short</th><th>Manual</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>First Due</th>
+            <th>HL %</th>
+            <th>Bybit %</th>
+            <th>Target Rate %</th>
+            <th>Countdown</th>
+            <th>Price Gap %</th>
+            <th>Long / Short</th>
+            <th>Manual</th>
+          </tr>
+        </thead>
         <tbody id="diffBody"></tbody>
       </table>
     </div>
@@ -109,7 +121,19 @@
     <h2>Closed Trade History & Full PnL Breakdown</h2>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Symbol</th><th>Entry (IST)</th><th>Exit (IST)</th><th>Entry→Exit Gap</th><th>Funding Got/Paid</th><th>Price Gap PnL</th><th>Fees</th><th>Net PnL</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>Entry (IST)</th>
+            <th>Exit (IST)</th>
+            <th>HL / Bybit Rate</th>
+            <th>Entry→Exit Gap</th>
+            <th>Funding Got/Paid</th>
+            <th>Price Gap PnL</th>
+            <th>Fees</th>
+            <th>Net PnL</th>
+          </tr>
+        </thead>
         <tbody id="closedBody"></tbody>
       </table>
     </div>
@@ -199,24 +223,31 @@ async function loadState() {
       <tr>
         <td><b>${r.symbol}</b></td>
         <td><b>${r.target_exchange}</b></td>
-        <td class="${r.target_rate_pct < 0 ? 'green' : 'red'}">${r.target_rate_pct}%</td>
+        <td class="${r.hl_funding_pct < 0 ? 'green' : 'red'}">${r.hl_funding_pct}%</td>
+        <td class="${r.bybit_funding_pct < 0 ? 'green' : 'red'}">${r.bybit_funding_pct}%</td>
+        <td class="${r.target_rate_pct < 0 ? 'green' : 'red'}"><b>${r.target_rate_pct}%</b></td>
         <td>${fmtCd(r.seconds_left)}</td>
         <td>${r.price_gap_pct}%</td>
         <td>L:${r.long_ex} / S:${r.short_ex}</td>
         <td><button onclick="manualEnter('${r.symbol}')">Enter</button></td>
-      </tr>`).join('') || '<tr><td colspan="7" class="muted">कोई Different-Timeframe कॉइन नहीं मिला</td></tr>';
+      </tr>`).join('') || '<tr><td colspan="9" class="muted">कोई Different-Timeframe कॉइन नहीं मिला</td></tr>';
 
-    document.getElementById('closedBody').innerHTML = d.closed_trades.map(t => `
+    document.getElementById('closedBody').innerHTML = d.closed_trades.map(t => {
+      const hlR = t.hl_funding_pct !== undefined ? `${t.hl_funding_pct}%` : '-';
+      const byR = t.bybit_funding_pct !== undefined ? `${t.bybit_funding_pct}%` : '-';
+      return `
       <tr>
         <td><b>${t.symbol}</b> <span class="badge ${t.tf_type === 'DIFF_TF' ? 'b-diff' : 'b-same'}">${t.tf_type}</span><div class="muted">${t.reason}</div></td>
         <td>${t.entry_time_ist}</td>
         <td>${t.exit_time_ist}</td>
+        <td>HL: ${hlR}<div class="muted">Bybit: ${byR}</div></td>
         <td>${t.entry_gap_pct}% → ${t.exit_gap_pct}%</td>
         <td class="${pnlClass(t.net_funding_pnl)}">$${t.net_funding_pnl.toFixed(4)}</td>
         <td class="${pnlClass(t.price_gap_pnl)}">$${t.price_gap_pnl.toFixed(4)}</td>
         <td class="red">-$${t.total_fees.toFixed(4)}</td>
         <td class="${pnlClass(t.net_pnl)}">$${t.net_pnl.toFixed(4)}</td>
-      </tr>`).join('') || '<tr><td colspan="8" class="muted">अभी तक कोई क्लोज़ ट्रेड नहीं</td></tr>';
+      </tr>`;
+    }).join('') || '<tr><td colspan="9" class="muted">अभी तक कोई क्लोज़ ट्रेड नहीं</td></tr>';
   } catch (e) {}
 }
 
