@@ -1,128 +1,116 @@
-import os
+import asyncio
+import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from bot_engine import DeltaCoveredCallBot
-from bybit_engine import BybitSRBot
 
-app = FastAPI(title="Delta & Bybit Multi-Bot Dashboard")
+from ws_feeds import (
+    MarketCache,
+    load_or_refresh_tradable_symbols,
+    sync_server_times_once,
+    run_binance_ws,
+    run_bybit_ws,
+)
+from paper_engine import PaperEngine
 
-FIREBASE_URL = os.getenv("FIREBASE_URL", "") or os.getenv("FIREBASE_DB_URL", "")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-delta_bot = DeltaCoveredCallBot(firebase_url=FIREBASE_URL)
-bybit_bot = BybitSRBot(firebase_url=FIREBASE_URL)
+cache = MarketCache()
+engine = PaperEngine(cache)
 
-@app.on_event("startup")
-def startup_event():
-    delta_bot.start_background()
-    bybit_bot.start_background()
 
-# ---------- DELTA BOT ROUTES ----------
-class DeltaSettingsPayload(BaseModel):
-    fut_qty: float = 5
-    opt_qty: float = 5
-    strike_distance_pct: float = 1.5
-    expiry_dte: float = 3
-    profit_target_pct: float = 75.0
-    custom_fut_entry: float = 0.0
-    custom_opt_strike: float = 0.0
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await engine.init_from_storage()
+    await load_or_refresh_tradable_symbols(cache)
+    await sync_server_times_once(cache)
+    tasks = [
+        asyncio.create_task(run_binance_ws(cache)),
+        asyncio.create_task(run_bybit_ws(cache)),
+        asyncio.create_task(engine.loop()),
+    ]
+    yield
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(title="Binance-Bybit Funding Scalper", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+class SettingsUpdate(BaseModel):
+    margin_per_leg: float | None = None
+    leverage: int | None = None
+    min_spread_pct: float | None = None
+    entry_offset_ms: int | None = None
+    exit_offset_ms: int | None = None
+    auto_mode: bool | None = None
+    auto_diff_tf: bool | None = None
+    max_concurrent_trades: int | None = None
+
+
+class ManualEntry(BaseModel):
+    symbol: str
+
 
 @app.get("/")
-def serve_index():
-    return FileResponse("index.html")
+async def index():
+    return FileResponse("static/index.html")
 
-@app.get("/api/status")
-def get_status():
-    return delta_bot.get_dashboard_data()
 
-@app.post("/api/start")
-def start_bot():
-    delta_bot.set_running(True)
-    return {"ok": True, "bot_running": True}
+@app.get("/api/state")
+async def get_state():
+    opps = cache.get_opportunities()
+    return {
+        "wallet_balance": round(engine.wallet_balance, 4),
+        "settings": engine.settings,
+        "status": {
+            "binance": cache.binance_guard.status_dict(),
+            "bybit": cache.bybit_guard.status_dict(),
+            "binance_symbols": len(cache.binance),
+            "bybit_symbols": len(cache.bybit),
+            "binance_tradable": len(cache.binance_tradable),
+            "bybit_tradable": len(cache.bybit_tradable),
+        },
+        "top_binance": cache.get_top_exchange_coins("Binance", 10),
+        "top_bybit": cache.get_top_exchange_coins("Bybit", 10),
+        "same_ts_opps": opps["same_ts"][:20],
+        "diff_tf_opps": opps["diff_tf"][:20],
+        "active_positions": engine.live_positions_view(),
+        "closed_trades": engine.closed_trades,
+    }
 
-@app.post("/api/stop")
-def stop_bot():
-    delta_bot.set_running(False)
-    return {"ok": True, "bot_running": False}
-
-@app.post("/api/roll_call")
-def roll_call():
-    return {"ok": delta_bot.manual_roll_call()}
-
-@app.post("/api/close_future")
-def close_future():
-    return {"ok": delta_bot.manual_close_future()}
-
-@app.post("/api/close_all")
-def close_all():
-    return {"ok": delta_bot.manual_close_all()}
 
 @app.post("/api/settings")
-def save_settings(payload: DeltaSettingsPayload):
-    delta_bot.update_settings(payload.dict())
-    return {"ok": True}
+async def update_settings(body: SettingsUpdate):
+    engine.update_settings(body.model_dump())
+    await engine.persist()
+    return {"ok": True, "settings": engine.settings}
+
+
+@app.post("/api/manual/enter")
+async def manual_enter(body: ManualEntry):
+    sym = body.symbol.upper().strip()
+    row = cache.find_opportunity(sym)
+    if not row:
+        return {"ok": False, "message": f"{sym} लाइव ट्रेडेबल डेटा में नहीं मिला।"}
+    ok, msg = engine.open_position(row, mode="MANUAL")
+    if ok:
+        await engine.persist()
+    return {"ok": ok, "message": msg}
+
+
+@app.post("/api/manual/close/{symbol}")
+async def manual_close(symbol: str):
+    ok, msg = engine.close_position(symbol.upper(), reason="MANUAL_CLOSE")
+    if ok:
+        await engine.persist()
+    return {"ok": ok, "message": msg}
+
 
 @app.post("/api/reset")
-def reset_bot():
-    delta_bot.reset_demo()
-    return {"ok": True}
-
-# ---------- BYBIT S/R MULTI-LOT ROUTES ----------
-class BybitSettingsPayload(BaseModel):
-    lot_margin_usd: float = 10.0
-    leverage: float = 1.0
-    max_lots_per_coin: float = 5
-    min_drop_step_pct: float = 0.8
-    check_interval_sec: float = 6
-
-class CoinPayload(BaseModel):
-    symbol: str
-
-class CloseLotPayload(BaseModel):
-    symbol: str
-    lot_id: str
-
-@app.get("/bybit")
-def serve_bybit():
-    return FileResponse("bybit.html")
-
-@app.get("/api/bybit/status")
-def bybit_status():
-    return bybit_bot.get_dashboard_data()
-
-@app.post("/api/bybit/start")
-def bybit_start():
-    bybit_bot.set_running(True)
-    return {"ok": True, "bot_running": True}
-
-@app.post("/api/bybit/stop")
-def bybit_stop():
-    bybit_bot.set_running(False)
-    return {"ok": True, "bot_running": False}
-
-@app.post("/api/bybit/add_coin")
-def bybit_add_coin(payload: CoinPayload):
-    ok, msg = bybit_bot.add_coin(payload.symbol)
-    return {"ok": ok, "msg": msg}
-
-@app.post("/api/bybit/remove_coin")
-def bybit_remove_coin(payload: CoinPayload):
-    return {"ok": bybit_bot.remove_coin(payload.symbol)}
-
-@app.post("/api/bybit/buy_lot")
-def bybit_buy_lot(payload: CoinPayload):
-    return {"ok": bybit_bot.manual_buy_lot(payload.symbol)}
-
-@app.post("/api/bybit/close_lot")
-def bybit_close_lot(payload: CloseLotPayload):
-    return {"ok": bybit_bot.manual_close_lot(payload.symbol, payload.lot_id)}
-
-@app.post("/api/bybit/settings")
-def bybit_settings(payload: BybitSettingsPayload):
-    bybit_bot.update_settings(payload.dict())
-    return {"ok": True}
-
-@app.post("/api/bybit/reset")
-def bybit_reset():
-    bybit_bot.reset_demo()
-    return {"ok": True}
+async def reset_all():
+    await engine.reset_wallet()
+    return {"ok": True, "message": "वॉलेट $20,000 पर रीसेट हो गया।"}
