@@ -1,6 +1,7 @@
 import json
 import os
 import logging
+from datetime import datetime, timezone, timedelta
 import aiohttp
 from config import (
     FIREBASE_DB_URL,
@@ -11,6 +12,24 @@ from config import (
 )
 
 logger = logging.getLogger("storage")
+IST = timezone(timedelta(hours=5, minutes=30))
+
+_firebase_status = {
+    "configured": bool(FIREBASE_DB_URL),
+    "connected": False,
+    "node": FIREBASE_NODE,
+    "last_save_ist": None,
+    "last_load_ist": None,
+    "last_error": "" if FIREBASE_DB_URL else "FIREBASE_DB_URL Render Environment में सेट नहीं है",
+}
+
+
+def _now_ist_str() -> str:
+    return datetime.now(tz=IST).strftime("%H:%M:%S IST")
+
+
+def get_firebase_status() -> dict:
+    return dict(_firebase_status)
 
 
 async def _load_json(fb_node: str, local_file: str) -> dict | None:
@@ -20,10 +39,20 @@ async def _load_json(fb_node: str, local_file: str) -> dict | None:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     if resp.status == 200:
+                        _firebase_status["connected"] = True
+                        _firebase_status["last_error"] = ""
+                        if fb_node == FIREBASE_NODE:
+                            _firebase_status["last_load_ist"] = _now_ist_str()
                         data = await resp.json()
                         if isinstance(data, dict):
                             return data
+                    else:
+                        _firebase_status["connected"] = False
+                        _firebase_status["last_error"] = f"Load HTTP {resp.status}"
+                        logger.warning(f"Firebase load ({fb_node}) HTTP {resp.status}")
         except Exception as e:
+            _firebase_status["connected"] = False
+            _firebase_status["last_error"] = f"Load Error: {str(e)[:60]}"
             logger.warning(f"Firebase load ({fb_node}) failed: {e}")
 
     if os.path.exists(local_file):
@@ -49,9 +78,18 @@ async def _save_json(fb_node: str, local_file: str, payload: dict):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.put(url, json=payload, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                    if resp.status != 200:
+                    if resp.status == 200:
+                        _firebase_status["connected"] = True
+                        _firebase_status["last_error"] = ""
+                        if fb_node == FIREBASE_NODE:
+                            _firebase_status["last_save_ist"] = _now_ist_str()
+                    else:
+                        _firebase_status["connected"] = False
+                        _firebase_status["last_error"] = f"Save HTTP {resp.status}"
                         logger.warning(f"Firebase save ({fb_node}) HTTP {resp.status}")
         except Exception as e:
+            _firebase_status["connected"] = False
+            _firebase_status["last_error"] = f"Save Error: {str(e)[:60]}"
             logger.warning(f"Firebase save ({fb_node}) failed: {e}")
 
 
