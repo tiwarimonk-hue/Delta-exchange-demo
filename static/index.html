@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Funding Scalper Paper Bot</title>
+  <title>Hyperliquid × Bybit Funding Scalper</title>
   <style>
     body { font-family: system-ui, sans-serif; background:#0d1117; color:#e6edf3; margin:0; padding:12px; }
     h1, h2 { margin:6px 0 10px; font-size:18px; }
@@ -27,11 +27,11 @@
   </style>
 </head>
 <body>
-  <h1>Binance × Bybit Funding Scalper</h1>
+  <h1>Hyperliquid × Bybit Funding Scalper</h1>
 
   <div class="card grid">
     <div class="stat"><div class="muted">Wallet Balance</div><div id="wallet">$20,000.00</div></div>
-    <div class="stat"><div class="muted">Binance WS</div><div id="bnStatus">...</div></div>
+    <div class="stat"><div class="muted">Hyperliquid Feed</div><div id="hlStatus">...</div></div>
     <div class="stat"><div class="muted">Bybit WS</div><div id="byStatus">...</div></div>
     <div class="stat"><div class="muted">Auto (Same / Diff)</div><div id="autoBadge">...</div></div>
   </div>
@@ -65,11 +65,11 @@
   </div>
 
   <div class="card">
-    <h2>Top 10 Binance Funding Coins (Tradable Only)</h2>
+    <h2>Top 10 Hyperliquid Funding Coins (1h Settlement)</h2>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Symbol</th><th>Funding %</th><th>Mark Price</th><th>Direction</th><th>Next Settlement</th></tr></thead>
-        <tbody id="topBnBody"></tbody>
+        <thead><tr><th>Symbol</th><th>Funding/1h %</th><th>Mark Price</th><th>Direction</th><th>Next Settlement</th></tr></thead>
+        <tbody id="topHlBody"></tbody>
       </table>
     </div>
   </div>
@@ -88,14 +88,14 @@
     <h2>Box 1: Same Timestamp Opportunities</h2>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Symbol</th><th>Binance %</th><th>Bybit %</th><th>Spread %</th><th>Price Gap %</th><th>Long / Short</th><th>Manual</th></tr></thead>
+        <thead><tr><th>Symbol</th><th>HL %</th><th>Bybit %</th><th>Spread %</th><th>Price Gap %</th><th>Long / Short</th><th>Manual</th></tr></thead>
         <tbody id="sameBody"></tbody>
       </table>
     </div>
   </div>
 
   <div class="green-card">
-    <h2>Box 2: Different Timeframe Opportunities (1h vs 4h)</h2>
+    <h2>Box 2: Different Timeframe Opportunities (HL 1h vs Bybit 2h/4h/8h)</h2>
     <div class="muted" style="margin-bottom:6px;">जिस एक्सचेंज का सेटलमेंट पहले होगा, केवल उसी की फंडिंग टारगेट होगी।</div>
     <div class="table-wrap">
       <table>
@@ -117,7 +117,7 @@
 
 <script>
 let autoSame = true;
-let autoDiff = false;
+let autoDiff = true;
 let settingsLoaded = false;
 const pnlClass = v => (Number(v) >= 0 ? 'green' : 'red');
 const fmtCd = s => {
@@ -131,12 +131,12 @@ async function loadState() {
     const res = await fetch('/api/state');
     const d = await res.json();
     document.getElementById('wallet').textContent = '$' + Number(d.wallet_balance).toFixed(2);
-    const bn = d.status.binance, by = d.status.bybit;
-    document.getElementById('bnStatus').innerHTML = bn.ws_connected
-      ? `<span class="green">ON (${d.status.binance_symbols})</span>` + (bn.paused ? ` <span class="red">REST ${bn.pause_seconds_left}s</span>` : '')
+    const hl = d.status.hyperliquid, by = d.status.bybit;
+    document.getElementById('hlStatus').innerHTML = hl.connected
+      ? `<span class="green">ON (${d.status.hl_symbols})</span>`
       : `<span class="red">Reconnecting...</span>`;
-    document.getElementById('byStatus').innerHTML = by.ws_connected
-      ? `<span class="green">ON (${d.status.bybit_symbols})</span>` + (by.paused ? ` <span class="red">REST ${by.pause_seconds_left}s</span>` : '')
+    document.getElementById('byStatus').innerHTML = by.connected
+      ? `<span class="green">ON (${d.status.bybit_symbols})</span>`
       : `<span class="red">Reconnecting...</span>`;
 
     autoSame = !!d.settings.auto_mode;
@@ -166,7 +166,7 @@ async function loadState() {
         <td><button class="red-btn" onclick="manualClose('${p.symbol}')">Close</button></td>
       </tr>`).join('') || '<tr><td colspan="8" class="muted">कोई एक्टिव पोजीशन नहीं है</td></tr>';
 
-    document.getElementById('topBnBody').innerHTML = d.top_binance.map(c => `
+    document.getElementById('topHlBody').innerHTML = d.top_hl.map(c => `
       <tr>
         <td><b>${c.symbol}</b></td>
         <td class="${c.funding_rate_pct < 0 ? 'green' : 'red'}">${c.funding_rate_pct}%</td>
@@ -187,7 +187,7 @@ async function loadState() {
     document.getElementById('sameBody').innerHTML = d.same_ts_opps.map(r => `
       <tr>
         <td><b>${r.symbol}</b></td>
-        <td>${r.binance_funding_pct}%</td>
+        <td>${r.hl_funding_pct}%</td>
         <td>${r.bybit_funding_pct}%</td>
         <td class="${r.spread_pct >= d.settings.min_spread_pct ? 'green' : ''}">${r.spread_pct}%</td>
         <td>${r.price_gap_pct}%</td>
