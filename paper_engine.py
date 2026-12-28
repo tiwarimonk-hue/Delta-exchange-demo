@@ -110,6 +110,8 @@ class PaperEngine:
             "long_entry": long_entry,
             "short_entry": short_entry,
             "hl_oracle_entry": row.get("hl_oracle", row["hl_price"]),
+            "hl_funding_pct": row.get("hl_funding_pct", 0.0),
+            "bybit_funding_pct": row.get("bybit_funding_pct", 0.0),
             "long_rate_pct": row["long_rate_pct"],
             "short_rate_pct": row["short_rate_pct"],
             "spread_pct": row["spread_pct"],
