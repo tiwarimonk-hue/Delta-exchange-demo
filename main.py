@@ -75,7 +75,7 @@ async def get_state():
         "top_hl": cache.get_top_exchange_coins("Hyperliquid", 10),
         "top_bybit": cache.get_top_exchange_coins("Bybit", 10),
         "same_ts_opps": opps["same_ts"][:20],
-        "diff_tf_opps": opps["diff_tf"][:20],
+        "diff_tf_opps": opps["diff_tf"][:10],
         "active_positions": engine.live_positions_view(),
         "closed_trades": engine.closed_trades,
     }
