@@ -11,6 +11,7 @@ class ExchangeRateGuard:
         self.paused_until = 0.0
         self.last_error = ""
         self.ws_attempts = 0
+        self.http_attempts = 0
         self.ws_connected = False
         self.last_msg_ts = 0.0
 
@@ -20,9 +21,17 @@ class ExchangeRateGuard:
     def pause_seconds_left(self) -> int:
         return max(0, int(self.paused_until - time.time()))
 
+    def register_http_success(self):
+        self.http_attempts = 0
+
     def register_http_status(self, status: int, retry_after_header: str = ""):
+        if status == 200:
+            self.http_attempts = 0
+            return
         if status in (418, 429):
-            wait = 30
+            schedule = [60, 90, 120, 180]
+            wait = schedule[min(self.http_attempts, len(schedule) - 1)]
+            self.http_attempts += 1
             if retry_after_header and retry_after_header.isdigit():
                 wait = max(wait, int(retry_after_header))
             self.paused_until = time.time() + wait
