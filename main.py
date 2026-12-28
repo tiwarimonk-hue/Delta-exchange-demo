@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from storage import get_firebase_status
 from ws_feeds import (
     MarketCache,
     load_or_refresh_bybit_symbols,
@@ -71,6 +72,7 @@ async def get_state():
             "bybit": cache.bybit_guard.status_dict(),
             "hl_symbols": len(cache.hyperliquid),
             "bybit_symbols": len(cache.bybit),
+            "firebase": get_firebase_status(),
         },
         "top_hl": cache.get_top_exchange_coins("Hyperliquid", 10),
         "top_bybit": cache.get_top_exchange_coins("Bybit", 10),
