@@ -9,32 +9,19 @@ from gradio_client import Client as GradioClient
 
 
 def get_dimensions(aspect_ratio: str, resolution: str):
-    """Aspect ratio aur quality ke hisaab se video size tay karta hai."""
     if aspect_ratio == "9:16":
         return (480, 854) if resolution == "480p" else (720, 1280)
     return (854, 480) if resolution == "480p" else (1280, 720)
 
 
-def _create_fallback_image(out_path: str, width: int, height: int):
-    """Safe backup dark-gold cinematic image."""
-    cmd = [
-        "ffmpeg", "-y",
-        "-f", "lavfi", "-i", f"color=c=#181207:s={width}x{height}:d=1",
-        "-vf", "vignette=PI/4",
-        "-frames:v", "1",
-        out_path,
-    ]
-    subprocess.run(cmd, check=True, timeout=30)
-
-
 def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retries: int = 2):
-    """Hugging Face FLUX.1-schnell se pro-level image banata hai."""
+    """Hugging Face FLUX.1-schnell se image banata hai; fail hone par chupchap dhabba banane ki jagah exact error dega."""
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if not hf_token:
-        _create_fallback_image(out_path, width, height)
-        return
+        raise RuntimeError("HF_TOKEN Render Environment Variables mein nahi mila!")
 
     client = InferenceClient(token=hf_token)
+    last_err = None
     for attempt in range(retries):
         try:
             image = client.text_to_image(
@@ -46,17 +33,17 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
             image.save(out_path)
             if os.path.exists(out_path) and os.path.getsize(out_path) > 5000:
                 return
-        except Exception:
+        except Exception as e:
+            last_err = e
+            print(f"[HF IMAGE ERROR attempt {attempt+1}]: {e}")
             time.sleep(3 * (attempt + 1))
 
-    _create_fallback_image(out_path, width, height)
+    raise RuntimeError(f"Hugging Face se photo nahi ban payi: {last_err}")
 
 
 def _try_hf_male_voice(text: str, out_path: str) -> bool:
-    """Hugging Face public TTS space se male voice try karta hai (wait support ke saath)."""
     hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     try:
-        # Public Parler/Edge-style Indic TTS ya Coqui space (agar queue/down ho to fallback)
         gr = GradioClient("ai4bharat/indic-parler-tts", hf_token=hf_token)
         result = gr.predict(
             text=text,
@@ -73,7 +60,6 @@ def _try_hf_male_voice(text: str, out_path: str) -> bool:
 
 
 async def make_audio(text: str, mp3_path: str, on_status=None):
-    """Pehle Hugging Face male voice try karta hai; fail/timeout par deep-tuned edge-tts fallback."""
     if on_status:
         on_status("Hugging Face मेल वॉइस से ऑडियो बन रहा है (क्यू होने पर इंतज़ार जारी)...")
 
@@ -96,7 +82,6 @@ async def make_audio(text: str, mp3_path: str, on_status=None):
     if on_status:
         on_status("क्यू/एरर की वजह से बैकअप दमदार मेल वॉइस लगाई जा रही है...")
 
-    # Backup: Deep documentary tuned male voice
     for attempt in range(3):
         try:
             comm = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="-8%", pitch="-6Hz")
@@ -119,7 +104,6 @@ def get_audio_duration(mp3_path: str) -> float:
 
 
 def make_intro_card(brand_text: str, out_mp4: str, width: int, height: int):
-    """Shuruat ke liye 3-second ka dark black-and-gold logo/intro card banata hai."""
     safe_brand = (brand_text or "MONK STORIES").replace("'", "").replace(":", "").strip()[:30]
     font_size = max(int(min(width, height) * 0.085), 28)
 
@@ -145,20 +129,16 @@ def make_intro_card(brand_text: str, out_mp4: str, width: int, height: int):
 
 
 def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int, width: int, height: int):
-    """Smooth Zoom/Pan + Fade transition + Vignette + Dusty grain effect."""
     duration = get_audio_duration(audio_path)
     fps = 24
     total_frames = max(int(duration * fps), 1)
     fade_out_start = max(duration - 0.35, 0.1)
 
     if index % 3 == 0:
-        # Smooth zoom-in center
         zp = f"zoompan=z='min(zoom+0.001,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps}"
     elif index % 3 == 1:
-        # Smooth zoom-out
         zp = f"zoompan=z='if(lte(zoom,1.0),1.15,max(1.001,zoom-0.001))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps}"
     else:
-        # Slow pan with slight zoom
         zp = f"zoompan=z='1.12':x='if(eq(on,1),0,min(iw-iw/zoom,x+1))':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps}"
 
     vf = (
@@ -184,18 +164,38 @@ def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int,
 
 
 def concat_clips(clip_files: list, final_path: str, work_dir: str):
-    """Sabhi clips ko jodkar final MP4 banata hai."""
+    """Sabhi clips jodta hai; agar repo mein bgm.mp3 maujood ho to use halki awaaz (12%) mein mix karta hai."""
     list_file = os.path.join(work_dir, "clips.txt")
     with open(list_file, "w", encoding="utf-8") as f:
         for c in clip_files:
             f.write(f"file '{os.path.abspath(c)}'\n")
 
+    raw_concat = os.path.join(work_dir, "raw_concat.mp4")
     cmd = [
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", list_file, "-c", "copy", final_path,
+        "-i", list_file, "-c", "copy", raw_concat,
     ]
     subprocess.run(cmd, check=True, timeout=180)
 
     if os.path.exists(list_file):
         os.remove(list_file)
+
+    # Background music (bgm.mp3) agar GitHub repo root mein ho to mix karein
+    if os.path.exists("bgm.mp3"):
+        mix_cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            "-i", raw_concat,
+            "-stream_loop", "-1", "-i", "bgm.mp3",
+            "-filter_complex", "[1:a]volume=0.12[bgm];[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+            "-shortest",
+            final_path,
+        ]
+        subprocess.run(mix_cmd, check=True, timeout=180)
+        if os.path.exists(raw_concat):
+            os.remove(raw_concat)
+    else:
+        os.replace(raw_concat, final_path)
+
     gc.collect()
