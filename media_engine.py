@@ -1,6 +1,7 @@
 import os
 import gc
 import time
+import base64
 import shutil
 import subprocess
 import requests
@@ -17,10 +18,11 @@ def get_dimensions(aspect_ratio: str, resolution: str):
 
 
 def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retries: int = 2):
-    """100% FREE FLUX.1-schnell via Public Gradio Space."""
-    hf_token = os.environ.get("HF_TOKEN", "").strip() or None
+    """3-layer free FLUX chain: Hugging Face -> Cloudflare Workers AI -> Pollinations backup."""
     last_err = None
 
+    # Layer 1: Hugging Face Public Gradio Space (FLUX.1-schnell)
+    hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     for attempt in range(retries):
         try:
             gr = GradioClient("black-forest-labs/FLUX.1-schnell", token=hf_token)
@@ -40,24 +42,56 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
                     return
         except Exception as e:
             last_err = e
-            print(f"[FREE GRADIO FLUX ERROR attempt {attempt+1}]: {e}")
-            time.sleep(3 * (attempt + 1))
+            print(f"[HF FLUX ERROR attempt {attempt+1}]: {e}")
+            time.sleep(2 * (attempt + 1))
 
-    try:
-        safe_prompt = quote(prompt[:220])
-        for url in (
-            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true&model=turbo",
-            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true",
-        ):
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45)
+    # Layer 2: Cloudflare Workers AI (FLUX.1-schnell — HF quota khatam hone par auto-switch)
+    cf_account = os.environ.get("CF_ACCOUNT_ID", "").strip()
+    cf_token = os.environ.get("CF_API_TOKEN", "").strip()
+    if cf_account and cf_token:
+        cf_url = f"https://api.cloudflare.com/client/v4/accounts/{cf_account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        headers = {
+            "Authorization": f"Bearer {cf_token}",
+            "Content-Type": "application/json",
+        }
+        payload = {"prompt": prompt, "num_steps": 4}
+        for attempt in range(retries):
+            try:
+                r = requests.post(cf_url, headers=headers, json=payload, timeout=60)
+                if r.status_code == 200:
+                    data = r.json()
+                    img_b64 = data.get("result", {}).get("image")
+                    if img_b64:
+                        raw_bytes = base64.b64decode(img_b64)
+                        with open(out_path, "wb") as f:
+                            f.write(raw_bytes)
+                        if os.path.getsize(out_path) > 5000:
+                            return
+                else:
+                    last_err = f"Cloudflare HTTP {r.status_code}: {r.text[:150]}"
+                    print(f"[CF IMAGE ERROR attempt {attempt+1}]: {last_err}")
+            except Exception as e:
+                last_err = e
+                print(f"[CF IMAGE ERROR attempt {attempt+1}]: {e}")
+            time.sleep(2 * (attempt + 1))
+
+    # Layer 3: Pollinations.ai (Unlimited free fallback)
+    safe_prompt = quote(prompt[:220])
+    seed = int(time.time()) % 99999
+    for url in (
+        f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true&seed={seed}",
+        f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true&model=turbo&seed={seed+1}",
+    ):
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
             if r.status_code == 200 and len(r.content) > 5000:
                 with open(out_path, "wb") as f:
                     f.write(r.content)
                 return
-    except Exception as e:
-        last_err = e
+        except Exception as e:
+            last_err = e
 
-    raise RuntimeError(f"Free image endpoints fail hue: {last_err}")
+    raise RuntimeError(f"Hugging Face, Cloudflare aur Pollinations sab fail hue: {last_err}")
 
 
 def _try_hf_male_voice(text: str, out_path: str) -> bool:
@@ -148,7 +182,6 @@ def _make_single_line_png(line_text: str, width: int, height: int, out_png: str)
     draw = ImageDraw.Draw(img)
 
     font_path = _find_hindi_font()
-    # Premium chhota size: 9:16 aur 16:9 dono mein 1 line fit aaye
     is_vertical = height > width
     if is_vertical:
         font_size = 20 if width <= 500 else 28
@@ -163,7 +196,6 @@ def _make_single_line_png(line_text: str, width: int, height: int, out_png: str)
     else:
         font = ImageFont.load_default()
 
-    # Width ke andar fit rakhne ke liye auto-shrink
     max_text_w = int(width * 0.88)
     bbox = draw.textbbox((0, 0), line_text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
