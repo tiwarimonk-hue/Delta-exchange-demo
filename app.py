@@ -4,8 +4,15 @@ from fastapi import FastAPI, BackgroundTasks
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from script_gen import generate_scenes
-from media_engine import download_image, make_audio, make_animated_clip, concat_clips
+from script_gen import generate_full_script, split_script_to_scenes
+from media_engine import (
+    get_dimensions,
+    generate_hf_image,
+    make_audio,
+    make_intro_card,
+    make_animated_clip,
+    concat_clips,
+)
 
 app = FastAPI()
 
@@ -15,13 +22,29 @@ os.makedirs(WORK_DIR, exist_ok=True)
 
 state = {
     "status": "idle",   # idle, running, done, error
-    "progress": 0,      # 0 to 100
-    "message": "वीडियो बनाने के लिए तैयार। नीचे टॉपिक लिखें या माइक से बोलें।",
+    "progress": 0,
+    "message": "तैयार। ऊपर टॉपिक या अपनी स्क्रिप्ट डालें।",
 }
 
 
-class VideoRequest(BaseModel):
+class ScriptRequest(BaseModel):
     topic: str
+
+
+class VideoRequest(BaseModel):
+    script: str
+    aspect_ratio: str = "16:9"
+    resolution: str = "720p"
+    brand_name: str = "MONK STORIES"
+
+
+def set_status(message: str, progress: int = None, status: str = None):
+    if message is not None:
+        state["message"] = message
+    if progress is not None:
+        state["progress"] = progress
+    if status is not None:
+        state["status"] = status
 
 
 def cleanup_work_dir():
@@ -38,51 +61,48 @@ def cleanup_work_dir():
     gc.collect()
 
 
-async def build_video_job(topic: str):
-    global state
+async def build_video_job(script_text: str, aspect_ratio: str, resolution: str, brand_name: str):
     try:
         cleanup_work_dir()
-        state.update({
-            "status": "running",
-            "progress": 8,
-            "message": "Gemini AI से स्क्रिप्ट और 6 सीन तैयार किए जा रहे हैं...",
-        })
+        width, height = get_dimensions(aspect_ratio, resolution)
 
-        scenes = generate_scenes(topic, num_scenes=6)
+        set_status("स्क्रिप्ट को 5–6 सेकंड के छोटे सीन में बाँटा जा रहा है...", 8, "running")
+        scenes = split_script_to_scenes(script_text, aspect_ratio=aspect_ratio)
         total = len(scenes)
         clip_files = []
 
-        for i, scene in enumerate(scenes):
-            base_prog = 15 + int((i / total) * 70)
-            state.update({
-                "progress": base_prog,
-                "message": f"सीन {i+1}/{total}: फोटो डाउनलोड और हिंदी आवाज़ बन रही है...",
-            })
+        # Intro logo card
+        set_status(f"शुरुआत में {brand_name or 'MONK STORIES'} इंट्रो कार्ड जोड़ा जा रहा है...", 14)
+        intro_p = os.path.join(WORK_DIR, "clip_intro.mp4")
+        make_intro_card(brand_name, intro_p, width, height)
+        clip_files.append(intro_p)
 
-            img_p = os.path.join(WORK_DIR, f"img_{i}.jpg")
+        for i, scene in enumerate(scenes):
+            base_prog = 18 + int((i / total) * 70)
+
+            img_p = os.path.join(WORK_DIR, f"img_{i}.png")
             aud_p = os.path.join(WORK_DIR, f"aud_{i}.mp3")
             clip_p = os.path.join(WORK_DIR, f"clip_{i}.mp4")
 
-            download_image(scene["image_prompt"], img_p)
-            await make_audio(scene["narration"], aud_p)
+            set_status(f"सीन {i+1}/{total}: Hugging Face से हाई-क्वालिटी फोटो बनाई जा रही है...", base_prog)
+            generate_hf_image(scene["image_prompt"], img_p, width, height)
 
-            state.update({
-                "progress": base_prog + int(35 / total),
-                "message": f"सीन {i+1}/{total}: फोटो में एनिमेशन जोड़ा जा रहा है...",
-            })
-            make_animated_clip(img_p, aud_p, clip_p, i)
+            await make_audio(
+                scene["narration"],
+                aud_p,
+                on_status=lambda msg, idx=i, tot=total: set_status(f"सीन {idx+1}/{tot}: {msg}"),
+            )
+
+            set_status(f"सीन {i+1}/{total}: ज़ूम, फेड और डस्टी इफेक्ट लगाया जा रहा है...", base_prog + int(35 / total))
+            make_animated_clip(img_p, aud_p, clip_p, i, width, height)
             clip_files.append(clip_p)
 
-            # RAM व डिस्क हल्की रखने के लिए कच्ची फाइल तुरंत डिलीट
             for tmp in (img_p, aud_p):
                 if os.path.exists(tmp):
                     os.remove(tmp)
             gc.collect()
 
-        state.update({
-            "progress": 90,
-            "message": "सभी सीन को जोड़कर फाइनल वीडियो तैयार हो रही है...",
-        })
+        set_status("सभी सीन को जोड़कर फाइनल वीडियो तैयार की जा रही है...", 92)
         concat_clips(clip_files, FINAL_VIDEO, WORK_DIR)
 
         for c in clip_files:
@@ -90,17 +110,9 @@ async def build_video_job(topic: str):
                 os.remove(c)
         gc.collect()
 
-        state.update({
-            "status": "done",
-            "progress": 100,
-            "message": "वीडियो तैयार है! नीचे से प्ले करें या फोन में डाउनलोड करें।",
-        })
+        set_status("वीडियो तैयार है! नीचे से प्ले करें या डाउनलोड करें।", 100, "done")
     except Exception as e:
-        state.update({
-            "status": "error",
-            "progress": 0,
-            "message": f"एरर आया: {str(e)}",
-        })
+        set_status(f"एरर आया: {str(e)}", 0, "error")
         gc.collect()
 
 
@@ -110,20 +122,30 @@ def home():
         return f.read()
 
 
-@app.post("/generate")
-async def start_generation(req: VideoRequest, background_tasks: BackgroundTasks):
+@app.post("/generate-script")
+def api_generate_script(req: ScriptRequest):
     topic = req.topic.strip()
     if not topic:
         return {"ok": False, "message": "कृपया पहले कोई टॉपिक लिखें या बोलें।"}
+    try:
+        script = generate_full_script(topic)
+        return {"ok": True, "script": script}
+    except Exception as e:
+        return {"ok": False, "message": str(e)}
+
+
+@app.post("/generate")
+async def start_generation(req: VideoRequest, background_tasks: BackgroundTasks):
+    script_text = req.script.strip()
+    if not script_text:
+        return {"ok": False, "message": "कृपया पहले स्क्रिप्ट लिखें या जनरेट करें।"}
     if state["status"] == "running":
         return {"ok": False, "message": "एक वीडियो पहले से बन रही है, कृपया पूरी होने दें।"}
 
-    state.update({
-        "status": "running",
-        "progress": 5,
-        "message": "प्रोसेस शुरू हो रहा है...",
-    })
-    background_tasks.add_task(build_video_job, topic)
+    set_status("वीडियो बनाने की शुरुआत हो रही है...", 4, "running")
+    background_tasks.add_task(
+        build_video_job, script_text, req.aspect_ratio, req.resolution, req.brand_name
+    )
     return {"ok": True}
 
 
@@ -142,9 +164,5 @@ def get_video():
 @app.post("/delete")
 def delete_video():
     cleanup_work_dir()
-    state.update({
-        "status": "idle",
-        "progress": 0,
-        "message": "पुरानी वीडियो डिलीट हो गई। नई वीडियो के लिए तैयार।",
-    })
+    set_status("पुरानी वीडियो डिलीट हो गई। नई वीडियो के लिए तैयार।", 0, "idle")
     return {"ok": True}
