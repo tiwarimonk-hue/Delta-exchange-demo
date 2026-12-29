@@ -93,8 +93,10 @@ async def build_video_job(script_text: str, aspect_ratio: str, resolution: str, 
                 on_status=lambda msg, idx=i, tot=total: set_status(f"सीन {idx+1}/{tot}: {msg}"),
             )
 
-            set_status(f"सीन {i+1}/{total}: ज़ूम, फेड और डस्टी इफेक्ट लगाया जा रहा है...", base_prog + int(35 / total))
-            make_animated_clip(img_p, aud_p, clip_p, i, width, height)
+            set_status(f"सीन {i+1}/{total}: ज़ूम, फेड, सबटाइटल और डस्टी इफेक्ट लगाया जा रहा है...", base_prog + int(35 / total))
+            make_animated_clip(
+                img_p, aud_p, clip_p, i, width, height, subtitle_text=scene["narration"]
+            )
             clip_files.append(clip_p)
 
             for tmp in (img_p, aud_p):
