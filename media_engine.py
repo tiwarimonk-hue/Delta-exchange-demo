@@ -16,14 +16,14 @@ def get_dimensions(aspect_ratio: str, resolution: str):
 
 
 def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retries: int = 2):
-    """100% FREE FLUX.1-schnell via Public Gradio Space (bina card / bina 402 error ke)."""
+    """100% FREE FLUX.1-schnell via Public Gradio Space (gradio_client ke naye token= syntax ke saath)."""
     hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     last_err = None
 
     # Method 1: Free Public Hugging Face Gradio Space (No card needed)
     for attempt in range(retries):
         try:
-            gr = GradioClient("black-forest-labs/FLUX.1-schnell", hf_token=hf_token)
+            gr = GradioClient("black-forest-labs/FLUX.1-schnell", token=hf_token)
             result = gr.predict(
                 prompt=prompt,
                 seed=0,
@@ -64,7 +64,7 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
 def _try_hf_male_voice(text: str, out_path: str) -> bool:
     hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     try:
-        gr = GradioClient("ai4bharat/indic-parler-tts", hf_token=hf_token)
+        gr = GradioClient("ai4bharat/indic-parler-tts", token=hf_token)
         result = gr.predict(
             text=text,
             description="A deep, resonant, calm Indian male narrator speaking clear Hindi in a studio documentary tone.",
