@@ -3,8 +3,9 @@ import gc
 import time
 import shutil
 import subprocess
+import requests
+from urllib.parse import quote
 import edge_tts
-from huggingface_hub import InferenceClient
 from gradio_client import Client as GradioClient
 
 
@@ -15,30 +16,49 @@ def get_dimensions(aspect_ratio: str, resolution: str):
 
 
 def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retries: int = 2):
-    """Hugging Face FLUX.1-schnell se image banata hai; fail hone par chupchap dhabba banane ki jagah exact error dega."""
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    if not hf_token:
-        raise RuntimeError("HF_TOKEN Render Environment Variables mein nahi mila!")
-
-    client = InferenceClient(token=hf_token)
+    """100% FREE FLUX.1-schnell via Public Gradio Space (bina card / bina 402 error ke)."""
+    hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     last_err = None
+
+    # Method 1: Free Public Hugging Face Gradio Space (No card needed)
     for attempt in range(retries):
         try:
-            image = client.text_to_image(
-                prompt,
-                model="black-forest-labs/FLUX.1-schnell",
+            gr = GradioClient("black-forest-labs/FLUX.1-schnell", hf_token=hf_token)
+            result = gr.predict(
+                prompt=prompt,
+                seed=0,
+                randomize_seed=True,
                 width=width,
                 height=height,
+                num_inference_steps=4,
+                api_name="/infer",
             )
-            image.save(out_path)
-            if os.path.exists(out_path) and os.path.getsize(out_path) > 5000:
-                return
+            src_file = result[0] if isinstance(result, (list, tuple)) else result
+            if isinstance(src_file, str) and os.path.exists(src_file):
+                shutil.copy(src_file, out_path)
+                if os.path.getsize(out_path) > 5000:
+                    return
         except Exception as e:
             last_err = e
-            print(f"[HF IMAGE ERROR attempt {attempt+1}]: {e}")
+            print(f"[FREE GRADIO FLUX ERROR attempt {attempt+1}]: {e}")
             time.sleep(3 * (attempt + 1))
 
-    raise RuntimeError(f"Hugging Face se photo nahi ban payi: {last_err}")
+    # Method 2: Safe Free Fallback (Pollinations Turbo / Default)
+    try:
+        safe_prompt = quote(prompt[:220])
+        for url in (
+            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true&model=turbo",
+            f"https://image.pollinations.ai/prompt/{safe_prompt}?width={width}&height={height}&nologo=true",
+        ):
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(out_path, "wb") as f:
+                    f.write(r.content)
+                return
+    except Exception as e:
+        last_err = e
+
+    raise RuntimeError(f"Free image endpoints fail hue: {last_err}")
 
 
 def _try_hf_male_voice(text: str, out_path: str) -> bool:
@@ -180,7 +200,6 @@ def concat_clips(clip_files: list, final_path: str, work_dir: str):
     if os.path.exists(list_file):
         os.remove(list_file)
 
-    # Background music (bgm.mp3) agar GitHub repo root mein ho to mix karein
     if os.path.exists("bgm.mp3"):
         mix_cmd = [
             "ffmpeg", "-y", "-threads", "1",
