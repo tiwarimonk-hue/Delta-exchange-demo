@@ -7,3 +7,4 @@ pydantic
 huggingface_hub
 gradio_client
 Pillow
+python-multipart
