@@ -96,3 +96,61 @@ def split_script_to_scenes(script_text: str, aspect_ratio: str = "16:9"):
             time.sleep(2 * (attempt + 1))
 
     raise RuntimeError(f"Script ko scenes mein baantne mein error: {last_err}")
+
+
+def analyze_audio_to_scenes(audio_path: str, total_duration: float, aspect_ratio: str = "16:9"):
+    """Uploaded voiceover (.mp3/.wav) ko Gemini se sun-kar har 5-6 second ke scenes aur image prompts banata hai."""
+    client = _get_client()
+    ratio_hint = "16:9 widescreen" if aspect_ratio == "16:9" else "9:16 vertical portrait"
+
+    uploaded_file = client.files.upload(file=audio_path)
+    try:
+        prompt = f"""
+इस ऑडियो को ध्यान से सुनो। इसकी कुल लंबाई लगभग {total_duration:.1f} सेकंड है।
+इस पूरे ऑडियो को क्रम से लगभग 5 से 6 सेकंड के छोटे-छोटे सीन में बाँटो।
+केवल एक वैध JSON array लौटाओ (कोई markdown या extra text नहीं)।
+हर ऑब्जेक्ट में ठीक ये 4 keys होनी चाहिए:
+- "start": उस सीन के शुरू होने का समय (सेकंड में, संख्या जैसे 0.0)
+- "end": उस सीन के खत्म होने का समय (सेकंड में, संख्या जैसे 5.5)
+- "narration": उस समय में बोला गया शुद्ध हिंदी टेक्स्ट (Devanagari में)
+- "image_prompt": अंग्रेज़ी में उस सीन की प्रो-लेवल फोटो का स्पष्ट विवरण (cinematic epic art style, dramatic lighting, ultra detailed, {ratio_hint}, no text, no watermark)
+
+ध्यान रहे कि पहला सीन 0.0 से शुरू हो और आखिरी सीन लगभग {total_duration:.1f} पर खत्म हो।
+"""
+        last_err = None
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=[uploaded_file, prompt],
+                    config={"response_mime_type": "application/json"},
+                )
+                scenes = _extract_json_array(resp.text)
+                cleaned = []
+                for s in scenes:
+                    narration = str(s.get("narration", "")).strip()
+                    img_prompt = str(s.get("image_prompt", "")).strip()
+                    st = max(float(s.get("start", 0.0)), 0.0)
+                    et = min(float(s.get("end", st + 5.0)), total_duration)
+                    if et <= st:
+                        et = min(st + 5.0, total_duration)
+                    if img_prompt and et > st:
+                        cleaned.append({
+                            "start": st,
+                            "end": et,
+                            "narration": narration,
+                            "image_prompt": img_prompt,
+                        })
+                if cleaned:
+                    return cleaned
+                raise ValueError("Audio se scenes khali mile.")
+            except Exception as e:
+                last_err = e
+                time.sleep(2 * (attempt + 1))
+
+        raise RuntimeError(f"Audio analyze karne mein error: {last_err}")
+    finally:
+        try:
+            client.files.delete(name=uploaded_file.name)
+        except Exception:
+            pass
