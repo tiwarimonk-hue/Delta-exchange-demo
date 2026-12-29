@@ -10,8 +10,8 @@
     .card { width: 100%; max-width: 500px; background: #141414; border: 1px solid #3a2f15; border-radius: 16px; padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,0.75); }
     h1 { margin: 0 0 4px; font-size: 1.35rem; color: #d4af37; }
     p.sub { margin: 0 0 14px; font-size: 0.83rem; color: #aaa; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
-    .tab { flex: 1; padding: 10px; border-radius: 10px; border: 1px solid #333; background: #1d1d1d; color: #ccc; font-weight: 600; font-size: 0.88rem; cursor: pointer; text-align: center; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+    .tab { flex: 1; padding: 9px 6px; border-radius: 10px; border: 1px solid #333; background: #1d1d1d; color: #ccc; font-weight: 600; font-size: 0.8rem; cursor: pointer; text-align: center; }
     .tab.active { background: #2c2410; border-color: #d4af37; color: #d4af37; }
     label { display: block; font-size: 0.82rem; color: #bbb; margin: 10px 0 4px; }
     textarea, input, select { width: 100%; background: #0d0d0d; border: 1px solid #444; border-radius: 10px; color: #fff; padding: 11px; font-size: 0.95rem; }
@@ -41,8 +41,9 @@
     <p class="sub">Hugging Face FLUX • हर 5–6 सेकंड में नया सीन • प्रो इफेक्ट्स</p>
 
     <div class="tabs">
-      <div id="tabTopic" class="tab active" onclick="switchMode('topic')">टॉपिक से बनाएँ</div>
-      <div id="tabDirect" class="tab" onclick="switchMode('direct')">सीधे स्क्रिप्ट डालें</div>
+      <div id="tabTopic" class="tab active" onclick="switchMode('topic')">टॉपिक से</div>
+      <div id="tabDirect" class="tab" onclick="switchMode('direct')">सीधे स्क्रिप्ट</div>
+      <div id="tabAudio" class="tab" onclick="switchMode('audio')">अपनी ऑडियो</div>
     </div>
 
     <div id="topicSection">
@@ -53,8 +54,16 @@
       </div>
     </div>
 
-    <label for="scriptBox">वीडियो स्क्रिप्ट (आप यहाँ पढ़ और सुधार सकते हैं):</label>
-    <textarea id="scriptBox" class="script-box" placeholder="यहाँ अपनी हिंदी स्क्रिप्ट लिखें या ऊपर से जनरेट करें..."></textarea>
+    <div id="scriptSection">
+      <label for="scriptBox">वीडियो स्क्रिप्ट (आप यहाँ पढ़ और सुधार सकते हैं):</label>
+      <textarea id="scriptBox" class="script-box" placeholder="यहाँ अपनी हिंदी स्क्रिप्ट लिखें या ऊपर से जनरेट करें..."></textarea>
+    </div>
+
+    <div id="audioSection" style="display:none;">
+      <label for="audioFile">अपनी आवाज़ की ऑडियो फाइल चुनें (.mp3 या .wav):</label>
+      <input id="audioFile" type="file" accept="audio/*">
+      <p style="font-size:0.78rem; color:#888; margin:6px 0 0;">सिस्टम इस ऑडियो को सुनकर हर 5–6 सेकंड में नई फोटो और 1-लाइन हिंदी कैप्शन जोड़ देगा।</p>
+    </div>
 
     <div class="row">
       <div class="col">
@@ -92,15 +101,19 @@
   </div>
 
   <script>
+    let currentMode = 'topic';
     let poller = null;
     let recognition = null;
     let isListening = false;
 
     function switchMode(mode) {
-      const isTopic = mode === 'topic';
-      document.getElementById('tabTopic').classList.toggle('active', isTopic);
-      document.getElementById('tabDirect').classList.toggle('active', !isTopic);
-      document.getElementById('topicSection').style.display = isTopic ? 'block' : 'none';
+      currentMode = mode;
+      document.getElementById('tabTopic').classList.toggle('active', mode === 'topic');
+      document.getElementById('tabDirect').classList.toggle('active', mode === 'direct');
+      document.getElementById('tabAudio').classList.toggle('active', mode === 'audio');
+      document.getElementById('topicSection').style.display = mode === 'topic' ? 'block' : 'none';
+      document.getElementById('scriptSection').style.display = mode === 'audio' ? 'none' : 'block';
+      document.getElementById('audioSection').style.display = mode === 'audio' ? 'block' : 'none';
     }
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -169,9 +182,6 @@
     }
 
     async function startVideo() {
-      const script = document.getElementById('scriptBox').value.trim();
-      if (!script) return alert('कृपया पहले स्क्रिप्ट लिखें या "पहले स्क्रिप्ट बनाएँ" दबाएँ!');
-
       const aspect_ratio = document.getElementById('ratio').value;
       const resolution = document.getElementById('res').value;
       const brand_name = document.getElementById('brand').value.trim() || 'MONK STORIES';
@@ -180,11 +190,32 @@
       document.getElementById('player').style.display = 'none';
       document.getElementById('actions').style.display = 'none';
 
-      const res = await fetch('/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ script, aspect_ratio, resolution, brand_name })
-      });
+      let res;
+      if (currentMode === 'audio') {
+        const fileInput = document.getElementById('audioFile');
+        if (!fileInput.files || !fileInput.files[0]) {
+          document.getElementById('genBtn').disabled = false;
+          return alert('कृपया पहले अपनी ऑडियो फाइल (.mp3/.wav) चुनें!');
+        }
+        const fd = new FormData();
+        fd.append('audio', fileInput.files[0]);
+        fd.append('aspect_ratio', aspect_ratio);
+        fd.append('resolution', resolution);
+        fd.append('brand_name', brand_name);
+        res = await fetch('/generate-from-audio', { method: 'POST', body: fd });
+      } else {
+        const script = document.getElementById('scriptBox').value.trim();
+        if (!script) {
+          document.getElementById('genBtn').disabled = false;
+          return alert('कृपया पहले स्क्रिप्ट लिखें या "पहले स्क्रिप्ट बनाएँ" दबाएँ!');
+        }
+        res = await fetch('/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ script, aspect_ratio, resolution, brand_name })
+        });
+      }
+
       const data = await res.json();
       if (!data.ok) alert(data.message);
       checkStatus();
