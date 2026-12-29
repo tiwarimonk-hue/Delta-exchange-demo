@@ -6,3 +6,4 @@ requests
 pydantic
 huggingface_hub
 gradio_client
+Pillow
