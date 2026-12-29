@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Video Agent Dashboard</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 18px; background: #0a0a0a; color: #f5f5f5; display: flex; justify-content: center; }
+    .card { width: 100%; max-width: 480px; background: #141414; border: 1px solid #3a2f15; border-radius: 16px; padding: 20px; box-shadow: 0 10px 28px rgba(0,0,0,0.7); }
+    h1 { margin: 0 0 6px; font-size: 1.35rem; color: #d4af37; }
+    p.sub { margin: 0 0 16px; font-size: 0.85rem; color: #a8a8a8; }
+    textarea { width: 100%; min-height: 100px; background: #0d0d0d; border: 1px solid #444; border-radius: 12px; color: #fff; padding: 12px; font-size: 1rem; resize: vertical; }
+    textarea:focus { outline: none; border-color: #d4af37; }
+    .row { display: flex; gap: 10px; margin-top: 12px; }
+    button { width: 100%; padding: 13px; border: none; border-radius: 10px; font-size: 0.98rem; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #d4af37, #b0830f); color: #000; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .mic-btn { width: auto; min-width: 118px; background: #232323; color: #d4af37; border: 1px solid #d4af37; }
+    .mic-btn.listening { background: #6b1d1d; color: #fff; border-color: #ff6b6b; }
+    .btn-sec { background: #262626; color: #f5f5f5; border: 1px solid #444; }
+    .status-box { margin-top: 18px; background: #0d0d0d; border-radius: 12px; padding: 13px; border: 1px solid #2b2b2b; font-size: 0.92rem; }
+    .bar-bg { width: 100%; height: 8px; background: #262626; border-radius: 99px; overflow: hidden; margin-top: 10px; }
+    .bar-fill { height: 100%; width: 0%; background: #d4af37; transition: width 0.4s ease; }
+    video { width: 100%; border-radius: 12px; margin-top: 14px; background: #000; display: none; }
+    .actions { display: none; gap: 10px; margin-top: 12px; }
+    a.dl { flex: 1; text-align: center; text-decoration: none; padding: 12px; border-radius: 10px; background: #183d25; color: #9effb8; font-weight: 600; font-size: 0.95rem; }
+    .hint { font-size: 0.78rem; color: #888; margin-top: 10px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AI Video Agent</h1>
+    <p class="sub">बोलकर या लिखकर टॉपिक दें → 2 मिनट की एनिमेटेड हिंदी वीडियो</p>
+
+    <textarea id="topic" placeholder="जैसे: भगवान श्री राम का जीवन परिचय, वनवास और लंका युद्ध के बारे में बताओ"></textarea>
+
+    <div class="row">
+      <button type="button" id="micBtn" class="mic-btn" onclick="toggleMic()">🎤 बोलें</button>
+      <button type="button" id="genBtn" onclick="startVideo()">वीडियो बनाओ</button>
+    </div>
+
+    <div class="status-box">
+      <div id="msg">स्टेटस चेक हो रहा है...</div>
+      <div class="bar-bg"><div id="bar" class="bar-fill"></div></div>
+    </div>
+
+    <video id="player" controls playsinline></video>
+    <div id="actions" class="actions">
+      <a class="dl" href="/video" download="ai_video.mp4">डाउनलोड करें</a>
+      <button type="button" class="btn-sec" style="flex:1;" onclick="deleteVideo()">साफ़ करें</button>
+    </div>
+
+    <div class="hint">
+      टिप: पहली वीडियो बनने में लगभग 3–6 मिनट लग सकते हैं। पेज बंद भी कर दें तो बैकग्राउंड में काम चलता रहेगा।
+    </div>
+  </div>
+
+  <script>
+    let poller = null;
+    let recognition = null;
+    let isListening = false;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = 'hi-IN';
+      recognition.interimResults = false;
+      recognition.continuous = false;
+
+      recognition.onresult = (event) => {
+        const text = event.results[0][0].transcript;
+        const box = document.getElementById('topic');
+        box.value = (box.value ? box.value + ' ' : '') + text;
+      };
+      recognition.onend = () => {
+        isListening = false;
+        const btn = document.getElementById('micBtn');
+        btn.classList.remove('listening');
+        btn.innerText = '🎤 बोलें';
+      };
+      recognition.onerror = () => {
+        isListening = false;
+        const btn = document.getElementById('micBtn');
+        btn.classList.remove('listening');
+        btn.innerText = '🎤 बोलें';
+      };
+    }
+
+    function toggleMic() {
+      if (!recognition) {
+        alert('आपका ब्राउज़र सीधे वॉइस इनपुट सपोर्ट नहीं करता। आप कीबोर्ड के माइक आइकन से बोलकर लिख सकते हैं।');
+        return;
+      }
+      const btn = document.getElementById('micBtn');
+      if (!isListening) {
+        isListening = true;
+        btn.classList.add('listening');
+        btn.innerText = '⏹ सुन रहा...';
+        recognition.start();
+      } else {
+        recognition.stop();
+      }
+    }
+
+    async function startVideo() {
+      const topic = document.getElementById('topic').value.trim();
+      if (!topic) return alert('कृपया पहले कोई टॉपिक लिखें या माइक से बोलें!');
+
+      document.getElementById('genBtn').disabled = true;
+      document.getElementById('player').style.display = 'none';
+      document.getElementById('actions').style.display = 'none';
+
+      const res = await fetch('/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic })
+      });
+      const data = await res.json();
+      if (!data.ok) alert(data.message);
+      checkStatus();
+    }
+
+    async function checkStatus() {
+      try {
+        const res = await fetch('/status');
+        const s = await res.json();
+        document.getElementById('msg').innerText = s.message;
+        document.getElementById('bar').style.width = s.progress + '%';
+
+        if (s.status === 'running') {
+          document.getElementById('genBtn').disabled = true;
+          if (!poller) poller = setInterval(checkStatus, 3000);
+        } else {
+          document.getElementById('genBtn').disabled = false;
+          if (poller) { clearInterval(poller); poller = null; }
+          if (s.status === 'done') {
+            const p = document.getElementById('player');
+            p.src = '/video?t=' + Date.now();
+            p.style.display = 'block';
+            document.getElementById('actions').style.display = 'flex';
+          }
+        }
+      } catch (e) {
+        document.getElementById('msg').innerText = 'सर्वर से कनेक्शन चेक हो रहा है...';
+      }
+    }
+
+    async function deleteVideo() {
+      await fetch('/delete', { method: 'POST' });
+      document.getElementById('player').style.display = 'none';
+      document.getElementById('actions').style.display = 'none';
+      checkStatus();
+    }
+
+    checkStatus();
+  </script>
+</body>
+</html>
