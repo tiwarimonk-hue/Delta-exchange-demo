@@ -7,6 +7,7 @@ import requests
 from urllib.parse import quote
 import edge_tts
 from gradio_client import Client as GradioClient
+from PIL import Image, ImageDraw, ImageFont
 
 
 def get_dimensions(aspect_ratio: str, resolution: str):
@@ -16,7 +17,7 @@ def get_dimensions(aspect_ratio: str, resolution: str):
 
 
 def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retries: int = 2):
-    """100% FREE FLUX.1-schnell via Public Gradio Space (gradio_client ke naye token= syntax ke saath)."""
+    """100% FREE FLUX.1-schnell via Public Gradio Space."""
     hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     last_err = None
 
@@ -42,7 +43,6 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
             print(f"[FREE GRADIO FLUX ERROR attempt {attempt+1}]: {e}")
             time.sleep(3 * (attempt + 1))
 
-    # Safe Free Fallback (Pollinations Turbo / Default)
     try:
         safe_prompt = quote(prompt[:220])
         for url in (
@@ -122,25 +122,72 @@ def get_audio_duration(mp3_path: str) -> float:
     return max(float(out), 1.0)
 
 
-def _format_srt_time(seconds: float) -> str:
-    hrs = int(seconds // 3600)
-    mins = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    ms = int((seconds - int(seconds)) * 1000)
-    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+def _find_hindi_font():
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansDevanagari-Regular.otf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
 
 
-def _write_scene_srt(text: str, duration: float, srt_path: str):
-    """Scene ke Hindi narration ko saaf 2-line caption (.srt) mein likhta hai."""
+def _split_caption_chunks(text: str, max_words: int = 4):
+    """Hindi narration ko 4-5 shabd ke chhote 1-line premium chunks mein baant-ta hai."""
     words = text.strip().split()
-    if len(words) > 8:
-        mid = len(words) // 2
-        caption = " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
-    else:
-        caption = " ".join(words)
+    if not words:
+        return []
+    return [" ".join(words[i:i + max_words]) for i in range(0, len(words), max_words)]
 
-    with open(srt_path, "w", encoding="utf-8") as f:
-        f.write(f"1\n00:00:00,000 --> {_format_srt_time(duration)}\n{caption}\n")
+
+def _make_single_line_png(line_text: str, width: int, height: int, out_png: str):
+    """Sirf 1 line ka premium caption pill PNG (RAQM Hindi matra shaping ke saath)."""
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    font_path = _find_hindi_font()
+    # Premium chhota size: 9:16 aur 16:9 dono mein 1 line fit aaye
+    is_vertical = height > width
+    if is_vertical:
+        font_size = 20 if width <= 500 else 28
+    else:
+        font_size = 20 if height <= 500 else 26
+
+    if font_path:
+        try:
+            font = ImageFont.truetype(font_path, font_size, layout_engine=ImageFont.Layout.RAQM)
+        except Exception:
+            font = ImageFont.truetype(font_path, font_size)
+    else:
+        font = ImageFont.load_default()
+
+    # Width ke andar fit rakhne ke liye auto-shrink
+    max_text_w = int(width * 0.88)
+    bbox = draw.textbbox((0, 0), line_text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    while tw > max_text_w and font_size > 14 and font_path:
+        font_size -= 2
+        try:
+            font = ImageFont.truetype(font_path, font_size, layout_engine=ImageFont.Layout.RAQM)
+        except Exception:
+            font = ImageFont.truetype(font_path, font_size)
+        bbox = draw.textbbox((0, 0), line_text, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+
+    pad_x, pad_y = 14, 7
+    bottom_margin = int(height * 0.12) if is_vertical else 30
+
+    box_x1 = (width - tw) // 2 - pad_x
+    box_y1 = height - bottom_margin - th - pad_y * 2
+    box_x2 = (width + tw) // 2 + pad_x
+    box_y2 = height - bottom_margin
+
+    draw.rounded_rectangle([box_x1, box_y1, box_x2, box_y2], radius=8, fill=(0, 0, 0, 165))
+    draw.text(((width - tw) // 2, box_y1 + pad_y - bbox[1]), line_text, font=font, fill=(255, 255, 255, 255))
+
+    img.save(out_png)
 
 
 def make_intro_card(brand_text: str, out_mp4: str, width: int, height: int):
@@ -183,43 +230,70 @@ def make_animated_clip(
     else:
         zp = f"zoompan=z='1.12':x='if(eq(on,1),0,min(iw-iw/zoom,x+1))':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps}"
 
-    srt_path = None
-    sub_filter = ""
-    if subtitle_text and subtitle_text.strip():
-        srt_path = out_mp4 + ".srt"
-        _write_scene_srt(subtitle_text, duration, srt_path)
-        escaped_srt = srt_path.replace("\\", "/").replace(":", "\\:")
-        font_size = 18 if height <= 500 else 22
-        sub_filter = (
-            f",subtitles='{escaped_srt}':"
-            f"force_style='FontName=Noto Sans Devanagari,FontSize={font_size},"
-            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
-            f"BorderStyle=4,Outline=1,Shadow=0,Alignment=2,MarginV=24'"
-        )
-
-    vf = (
+    base_vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
         f"{zp},"
         f"noise=alls=7:allf=t+u,"
         f"vignette=PI/4,"
         f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_start:.2f}:d=0.35"
-        f"{sub_filter}"
     )
 
-    cmd = [
-        "ffmpeg", "-y", "-threads", "1",
-        "-i", img_path, "-i", audio_path,
-        "-vf", vf,
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
-        "-c:a", "aac", "-b:a", "96k",
-        "-ar", "44100", "-ac", "2",
-        "-pix_fmt", "yuv420p", "-shortest",
-        out_mp4,
-    ]
+    chunks = _split_caption_chunks(subtitle_text, max_words=4) if subtitle_text else []
+    sub_pngs = []
+
+    if chunks:
+        chunk_dur = duration / len(chunks)
+        inputs = ["-i", img_path]
+        for ci, chunk in enumerate(chunks):
+            p = f"{out_mp4}.sub_{ci}.png"
+            _make_single_line_png(chunk, width, height, p)
+            sub_pngs.append(p)
+            inputs.extend(["-i", p])
+        inputs.extend(["-i", audio_path])
+
+        filter_parts = [f"[0:v]{base_vf}[v0]"]
+        for ci in range(len(chunks)):
+            st = ci * chunk_dur
+            et = (ci + 1) * chunk_dur
+            prev_v = f"v{ci}"
+            next_v = f"v{ci+1}"
+            img_idx = ci + 1
+            filter_parts.append(
+                f"[{prev_v}][{img_idx}:v]overlay=0:0:enable='between(t,{st:.2f},{et:.2f})'[{next_v}]"
+            )
+
+        audio_idx = len(chunks) + 1
+        final_v = f"v{len(chunks)}"
+        filter_complex = ";".join(filter_parts)
+
+        cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            *inputs,
+            "-filter_complex", filter_complex,
+            "-map", f"[{final_v}]", "-map", f"{audio_idx}:a",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
+            "-c:a", "aac", "-b:a", "96k",
+            "-ar", "44100", "-ac", "2",
+            "-pix_fmt", "yuv420p", "-shortest",
+            out_mp4,
+        ]
+    else:
+        cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            "-i", img_path, "-i", audio_path,
+            "-vf", base_vf,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
+            "-c:a", "aac", "-b:a", "96k",
+            "-ar", "44100", "-ac", "2",
+            "-pix_fmt", "yuv420p", "-shortest",
+            out_mp4,
+        ]
+
     subprocess.run(cmd, check=True, timeout=180)
 
-    if srt_path and os.path.exists(srt_path):
-        os.remove(srt_path)
+    for p in sub_pngs:
+        if os.path.exists(p):
+            os.remove(p)
     gc.collect()
 
 
