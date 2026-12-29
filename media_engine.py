@@ -20,7 +20,6 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
     hf_token = os.environ.get("HF_TOKEN", "").strip() or None
     last_err = None
 
-    # Method 1: Free Public Hugging Face Gradio Space (No card needed)
     for attempt in range(retries):
         try:
             gr = GradioClient("black-forest-labs/FLUX.1-schnell", token=hf_token)
@@ -43,7 +42,7 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
             print(f"[FREE GRADIO FLUX ERROR attempt {attempt+1}]: {e}")
             time.sleep(3 * (attempt + 1))
 
-    # Method 2: Safe Free Fallback (Pollinations Turbo / Default)
+    # Safe Free Fallback (Pollinations Turbo / Default)
     try:
         safe_prompt = quote(prompt[:220])
         for url in (
@@ -123,6 +122,27 @@ def get_audio_duration(mp3_path: str) -> float:
     return max(float(out), 1.0)
 
 
+def _format_srt_time(seconds: float) -> str:
+    hrs = int(seconds // 3600)
+    mins = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    ms = int((seconds - int(seconds)) * 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def _write_scene_srt(text: str, duration: float, srt_path: str):
+    """Scene ke Hindi narration ko saaf 2-line caption (.srt) mein likhta hai."""
+    words = text.strip().split()
+    if len(words) > 8:
+        mid = len(words) // 2
+        caption = " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
+    else:
+        caption = " ".join(words)
+
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write(f"1\n00:00:00,000 --> {_format_srt_time(duration)}\n{caption}\n")
+
+
 def make_intro_card(brand_text: str, out_mp4: str, width: int, height: int):
     safe_brand = (brand_text or "MONK STORIES").replace("'", "").replace(":", "").strip()[:30]
     font_size = max(int(min(width, height) * 0.085), 28)
@@ -148,7 +168,9 @@ def make_intro_card(brand_text: str, out_mp4: str, width: int, height: int):
     gc.collect()
 
 
-def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int, width: int, height: int):
+def make_animated_clip(
+    img_path: str, audio_path: str, out_mp4: str, index: int, width: int, height: int, subtitle_text: str = ""
+):
     duration = get_audio_duration(audio_path)
     fps = 24
     total_frames = max(int(duration * fps), 1)
@@ -161,12 +183,27 @@ def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int,
     else:
         zp = f"zoompan=z='1.12':x='if(eq(on,1),0,min(iw-iw/zoom,x+1))':y='ih/2-(ih/zoom/2)':d={total_frames}:s={width}x{height}:fps={fps}"
 
+    srt_path = None
+    sub_filter = ""
+    if subtitle_text and subtitle_text.strip():
+        srt_path = out_mp4 + ".srt"
+        _write_scene_srt(subtitle_text, duration, srt_path)
+        escaped_srt = srt_path.replace("\\", "/").replace(":", "\\:")
+        font_size = 18 if height <= 500 else 22
+        sub_filter = (
+            f",subtitles='{escaped_srt}':"
+            f"force_style='FontName=Noto Sans Devanagari,FontSize={font_size},"
+            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+            f"BorderStyle=4,Outline=1,Shadow=0,Alignment=2,MarginV=24'"
+        )
+
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
         f"{zp},"
         f"noise=alls=7:allf=t+u,"
         f"vignette=PI/4,"
         f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_start:.2f}:d=0.35"
+        f"{sub_filter}"
     )
 
     cmd = [
@@ -180,6 +217,9 @@ def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int,
         out_mp4,
     ]
     subprocess.run(cmd, check=True, timeout=180)
+
+    if srt_path and os.path.exists(srt_path):
+        os.remove(srt_path)
     gc.collect()
 
 
