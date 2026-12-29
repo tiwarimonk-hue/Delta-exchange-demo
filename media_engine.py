@@ -7,31 +7,49 @@ import edge_tts
 from urllib.parse import quote
 
 
-def download_image(prompt: str, out_path: str, retries: int = 3):
-    """Pollinations.ai से 720p इमेज डाउनलोड करता है।"""
-    safe_prompt = quote(prompt)
-    url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1280&height=720&nologo=true&model=flux"
-    last_err = None
+def _create_fallback_image(out_path: str):
+    """Agar koi image API kaam na kare to FFmpeg se ek saaf dark-gold cinematic image banata hai."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", "color=c=#1a1408:s=1280x720:d=1",
+        "-frames:v", "1",
+        out_path,
+    ]
+    subprocess.run(cmd, check=True, timeout=30)
 
-    for attempt in range(retries):
-        try:
-            with requests.get(url, timeout=90, stream=True) as res:
-                res.raise_for_status()
-                with open(out_path, "wb") as f:
-                    for chunk in res.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-            if os.path.exists(out_path) and os.path.getsize(out_path) > 5000:
-                return
-        except Exception as e:
-            last_err = e
-            time.sleep(3 * (attempt + 1))
 
-    raise RuntimeError(f"इमेज डाउनलोड नहीं हो पाई: {last_err}")
+def download_image(prompt: str, out_path: str, retries: int = 2):
+    """Bina paise wale free endpoints try karta hai; fail hone par safe fallback banata hai."""
+    safe_prompt = quote(prompt[:220])
+    # Pehle turbo/default free URLs try karein (flux par 402 Payment Required aa raha hai)
+    urls = [
+        f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1280&height=720&nologo=true&model=turbo",
+        f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1280&height=720&nologo=true",
+    ]
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    for url in urls:
+        for attempt in range(retries):
+            try:
+                with requests.get(url, headers=headers, timeout=60, stream=True) as res:
+                    if res.status_code == 402:
+                        break
+                    res.raise_for_status()
+                    with open(out_path, "wb") as f:
+                        for chunk in res.iter_content(chunk_size=8192):
+                            if chunk:
+                                f.write(chunk)
+                if os.path.exists(out_path) and os.path.getsize(out_path) > 5000:
+                    return
+            except Exception:
+                time.sleep(2 * (attempt + 1))
+
+    # Agar free image APIs 402/error dein to video crash hone se bachane ke liye fallback
+    _create_fallback_image(out_path)
 
 
 async def make_audio(text: str, mp3_path: str, voice: str = "hi-IN-MadhurNeural"):
-    """edge-tts से हिंदी आवाज़ (.mp3) बनाता है।"""
+    """edge-tts se Hindi awaaz (.mp3) banata hai."""
     last_err = None
     for attempt in range(3):
         try:
@@ -42,7 +60,7 @@ async def make_audio(text: str, mp3_path: str, voice: str = "hi-IN-MadhurNeural"
         except Exception as e:
             last_err = e
             time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"ऑडियो नहीं बन पाया: {last_err}")
+    raise RuntimeError(f"Audio nahi ban paya: {last_err}")
 
 
 def get_audio_duration(mp3_path: str) -> float:
@@ -55,7 +73,7 @@ def get_audio_duration(mp3_path: str) -> float:
 
 
 def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int):
-    """फोटो में हल्का Zoom-in / Zoom-out एनिमेशन और ऑडियो जोड़ता है (Low RAM)।"""
+    """Photo mein halka Zoom-in / Zoom-out animation aur audio jodta hai (Low RAM)."""
     duration = get_audio_duration(audio_path)
     fps = 24
     total_frames = max(int(duration * fps), 1)
@@ -84,7 +102,7 @@ def make_animated_clip(img_path: str, audio_path: str, out_mp4: str, index: int)
 
 
 def concat_clips(clip_files: list, final_path: str, work_dir: str):
-    """सभी छोटे क्लिप्स को जोड़कर एक फाइनल MP4 बनाता है।"""
+    """Sabhi chhote clips ko jodkar ek final MP4 banata hai."""
     list_file = os.path.join(work_dir, "clips.txt")
     with open(list_file, "w", encoding="utf-8") as f:
         for c in clip_files:
