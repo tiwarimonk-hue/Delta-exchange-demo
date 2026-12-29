@@ -54,7 +54,7 @@ def generate_hf_image(prompt: str, out_path: str, width: int, height: int, retri
             "Authorization": f"Bearer {cf_token}",
             "Content-Type": "application/json",
         }
-        payload = {"prompt": prompt, "num_steps": 4}
+        payload = {"prompt": prompt, "steps": 4}
         for attempt in range(retries):
             try:
                 r = requests.post(cf_url, headers=headers, json=payload, timeout=60)
