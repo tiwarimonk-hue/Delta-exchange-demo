@@ -6,7 +6,7 @@ from google import genai
 
 
 def _extract_json_array(raw_text: str):
-    """Gemini के जवाब से सुरक्षित रूप से JSON array निकालता है।"""
+    """Gemini ke jawab se surakshit roop se JSON array nikalta hai."""
     text = (raw_text or "").strip()
     try:
         data = json.loads(text)
@@ -15,20 +15,20 @@ def _extract_json_array(raw_text: str):
     except Exception:
         pass
 
-    # अगर जवाब में कोई अतिरिक्त टेक्स्ट हो तो केवल [...] वाला हिस्सा निकालें
+    # Agar jawab mein koi extra text ho to keval [...] wala hissa nikalen
     match = re.search(r"\[.*\]", text, re.DOTALL)
     if match:
         data = json.loads(match.group(0))
         if isinstance(data, list) and len(data) > 0:
             return data
 
-    raise ValueError("Gemini से सही JSON सीन डेटा नहीं मिल पाया।")
+    raise ValueError("Gemini se sahi JSON scene data nahi mil paya.")
 
 
 def generate_scenes(topic: str, num_scenes: int = 6):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY सेट नहीं है। कृपया Render के Environment Variables में इसे जोड़ें।")
+        raise RuntimeError("GEMINI_API_KEY set nahi hai. Kripya Render ke Environment Variables mein ise jodein.")
 
     client = genai.Client(api_key=api_key)
 
@@ -45,7 +45,7 @@ def generate_scenes(topic: str, num_scenes: int = 6):
     for attempt in range(3):
         try:
             resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=prompt,
                 config={"response_mime_type": "application/json"},
             )
@@ -58,9 +58,9 @@ def generate_scenes(topic: str, num_scenes: int = 6):
                     cleaned.append({"narration": narration, "image_prompt": img_prompt})
             if cleaned:
                 return cleaned
-            raise ValueError("स्क्रिप्ट खाली मिली।")
+            raise ValueError("Script khali mili.")
         except Exception as e:
             last_err = e
             time.sleep(2 * (attempt + 1))
 
-    raise RuntimeError(f"स्क्रिप्ट बनाने में एरर: {last_err}")
+    raise RuntimeError(f"Script banane mein error: {last_err}")
